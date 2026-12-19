@@ -21,10 +21,10 @@
   "key_runtime_suite": {
     "command": "xvfb-run -a python -m pytest -v tests/test_task_router.py tests/test_team.py tests/test_model_adapter.py tests/test_security_escape.py tests/test_net_guard.py tests/test_recovery.py tests/test_ssh.py tests/test_web_ui.py tests/test_ui_desktop.py tests/test_evaluation.py",
     "exit_code": 0,
-    "passed": 117,
+    "passed": 118,
     "skipped": 0,
     "failed": 0,
-    "duration_seconds": 26.95,
+    "duration_seconds": 28.08,
     "raw_output": "key-tests-verbose.txt"
   },
   "network_namespace_suite": {

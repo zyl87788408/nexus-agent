@@ -24,7 +24,7 @@ Source verification before release:
 
 ```text
 550 passed, 4 skipped
-117 key runtime tests passed
+118 key runtime tests passed
 28 passed, 1 skipped in a kernel network namespace
 ```
 

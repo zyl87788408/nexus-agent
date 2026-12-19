@@ -17,7 +17,7 @@ Recorded result for Runtime 2.0.0:
 
 - Full suite (Xvfb enabled): **550 passed, 4 skipped, 0 failed**.
 - Key runtime suite (routing, multi-agent, permissions, offline, recovery,
-  SSH, web, desktop and evaluation): **117 passed, 0 failed**.
+  SSH, web, desktop and evaluation): **118 passed, 0 failed**.
 - Kernel network-namespace run: **28 passed, 1 skipped, 0 failed**.
 
 The full raw log is preserved without rewriting; skipped tests remain visible
