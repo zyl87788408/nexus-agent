@@ -1,204 +1,231 @@
-"""Confinement for tool execution.
+"""Filesystem confinement and dangerous-command screening.
 
-Two independent controls:
-  * a filesystem jail - every path is resolved and must stay inside the root;
-  * a deny-list of dangerous operations that no tool may perform by default.
+Two separate concerns live here because both are about "what may a tool touch":
 
-The deny-list targets *effects* (escaping the jail, spawning shells, touching
-credentials) rather than tool names, so a newly added tool cannot accidentally
-inherit dangerous behaviour.
+* Path confinement: every path is resolved (symlinks included) and must remain
+  inside the configured root. A traversal like ``../../etc/passwd`` is rejected,
+  and so is a symlink pointing outside.
+* Command screening: a shell command has to pass a deny-list and may only
+  reference paths inside the root.
+
+The sandbox never *runs* anything; that is the tool's job. Keeping the check and
+the execution separate means a new tool cannot forget the check without also
+bypassing this class.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import shlex
 from pathlib import Path
+
+DENIED_PATTERNS = [
+    r"\brm\s+-[a-z]*[rf]",          # recursive force delete
+    r"\bmkfs\b", r"\bdd\s+if=", r"\bformat\b",
+    r"\bshutdown\b", r"\breboot\b", r"\bhalt\b", r"\bpoweroff\b",
+    r":\(\)\s*\{",                  # fork bomb
+    r"\bchmod\s+777\s+/", r"\bchown\b.*\s/",
+    r">\s*/dev/sd", r"\bdiskpart\b", r"\bbcdedit\b",
+    r"\breg\s+delete\b", r"\bnet\s+user\b.*\/add",
+    r"\bcurl\b.*\|\s*(ba)?sh", r"\bwget\b.*\|\s*(ba)?sh",  # remote pipe-to-shell
+    r"\bpip\s+install\b", r"\bnpm\s+install\s+-g\b",
+]
+
+SENSITIVE_PARTS = {
+    ".ssh", ".aws", ".gnupg", "id_rsa", "id_ed25519",
+    "credentials", ".netrc", ".git-credentials",
+    "wallet.dat", "login.keychain",
+}
 
 
 class SandboxViolation(PermissionError):
-    """A tool attempted something the sandbox does not allow."""
-
-
-_DENIED_COMMANDS = [
-    r"\brm\s+-rf\b",
-    r"\bmkfs\b",
-    r"\bdd\s+if=",
-    r":\(\)\s*\{",           # fork bomb
-    r"\bshutdown\b",
-    r"\breboot\b",
-    r"\bchmod\s+777\s+/",
-    r">\s*/dev/sd",
-    r"\bcurl\b.*\|\s*(ba)?sh",
-    r"\bwget\b.*\|\s*(ba)?sh",
-]
-
-_SENSITIVE_PATH_PARTS = {
-    ".ssh", ".gnupg", ".aws", ".kube", ".docker",
-    "id_rsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc",
-    ".git-credentials", "credentials.json",
-}
-
-# Programs run_shell may start. The old design passed the whole string to a
-# shell, so `echo `id`` and `sh -c ...` were enough to leave the jail - a
-# deny-list of substrings cannot express "no shell syntax". Arguments are now
-# handed to the process directly, so the only question left is which programs
-# are worth exposing at all.
-_ALLOWED_EXECUTABLES = {
-    "echo", "cat", "ls", "dir", "pwd", "head", "tail", "wc", "grep", "find",
-    "sort", "uniq", "cut", "tr", "sed", "awk", "python", "python3",
-}
-
-# Interpreters get extra scrutiny: only a script path is acceptable.
-_INTERPRETERS = {"python", "python3"}
-
-# Characters that mean something to a shell but nothing to an argv list. Their
-# presence signals that the caller expected shell features we no longer offer,
-# so refuse loudly instead of silently running something different.
-_SHELL_METACHARACTERS = set("|&;<>$`\\\n\r*?[]{}~!#")
-
-
-def _is_within(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
+    """A tool tried to leave its permitted area."""
 
 
 class Sandbox:
+    WRITE_SCOPES = ("workspace", "read_only")
+
     def __init__(self, root: Path | str, *, allow_shell: bool = False,
-                 max_read_bytes: int = 1_000_000, shell_timeout: int = 30):
-        self.root = Path(root).resolve()
+                 write_scope: str = "workspace") -> None:
+        self.root = Path(root).expanduser().resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self.allow_shell = allow_shell
-        self.max_read_bytes = max_read_bytes
-        self.shell_timeout = shell_timeout
+        if write_scope not in self.WRITE_SCOPES:
+            raise ValueError(
+                f"unknown write scope {write_scope!r}; "
+                f"expected one of {self.WRITE_SCOPES}")
+        self.write_scope = write_scope
 
+    @property
+    def read_only(self) -> bool:
+        return self.write_scope == "read_only"
+
+    def _require_writable(self, action: str) -> None:
+        if self.read_only:
+            raise SandboxViolation(
+                f"{action} is disabled because security.write_scope is "
+                "'read_only'")
+
+    # ----------------------------------------------------------- confinement
     def resolve(self, path: str | Path) -> Path:
-        """Resolve `path` inside the jail, rejecting traversal and secrets."""
-        candidate = Path(path)
+        """Resolve ``path`` and guarantee it stays inside the root."""
+        candidate = Path(path).expanduser()
         if not candidate.is_absolute():
             candidate = self.root / candidate
+        # resolve() collapses ``..`` and follows symlinks, so a link pointing
+        # outside the sandbox is caught rather than trusted.
+        resolved = candidate.resolve()
         try:
-            resolved = candidate.resolve(strict=False)
-        except OSError as exc:
-            raise SandboxViolation(f"cannot resolve {path!r}: {exc}") from exc
-
-        if not _is_within(resolved, self.root):
+            resolved.relative_to(self.root)
+        except ValueError:
             raise SandboxViolation(
-                f"path {resolved} escapes sandbox root {self.root}"
-            )
-        for part in resolved.relative_to(self.root).parts:
-            if part.lower() in _SENSITIVE_PATH_PARTS:
-                raise SandboxViolation(f"access to {part!r} is not permitted")
+                f"path {path!r} escapes the sandbox at {self.root}"
+            ) from None
+        if self._hits_sensitive(resolved):
+            raise SandboxViolation(f"path {path!r} touches a protected location")
         return resolved
 
+    def _hits_sensitive(self, path: Path) -> bool:
+        parts = {p.lower() for p in path.parts}
+        return bool(parts & SENSITIVE_PARTS)
+
+    # ---------------------------------------------------------------- reading
     def read_text(self, path: str) -> str:
         target = self.resolve(path)
-        if not target.exists():
-            raise FileNotFoundError(target)
-        size = target.stat().st_size
-        if size > self.max_read_bytes:
-            raise SandboxViolation(
-                f"{target.name} is {size} bytes, above the {self.max_read_bytes} limit"
-            )
-        return target.read_text("utf-8", errors="replace")
+        if not target.is_file():
+            raise FileNotFoundError(f"no such file: {path}")
+        data = target.read_bytes()
+        for encoding in ("utf-8", "gbk", "latin-1"):
+            try:
+                return data.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+        return data.decode("utf-8", "replace")
 
-    def write_text(self, path: str, content: str) -> Path:
+    def read_bytes(self, path: str, *, limit: int = 2_000_000) -> bytes:
         target = self.resolve(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, "utf-8")
-        return target
+        if not target.is_file():
+            raise FileNotFoundError(f"no such file: {path}")
+        if target.stat().st_size > limit:
+            raise SandboxViolation(
+                f"file {path!r} is larger than the {limit} byte read limit"
+            )
+        return target.read_bytes()
 
-    def list_dir(self, path: str = ".") -> list[str]:
+    def list_dir(self, path: str = ".") -> list[dict]:
         target = self.resolve(path)
         if not target.is_dir():
-            raise NotADirectoryError(target)
-        return sorted(p.name + ("/" if p.is_dir() else "") for p in target.iterdir())
+            raise NotADirectoryError(f"not a directory: {path}")
+        entries = []
+        for item in sorted(target.iterdir()):
+            try:
+                stat = item.stat()
+            except OSError:
+                continue
+            entries.append({
+                "name": item.name,
+                "type": "dir" if item.is_dir() else "file",
+                "size": stat.st_size,
+                "relpath": str(item.relative_to(self.root)),
+            })
+        return entries
 
+    def exists(self, path: str) -> bool:
+        try:
+            return self.resolve(path).exists()
+        except SandboxViolation:
+            return False
+
+    # ---------------------------------------------------------------- writing
+    def write_text(self, path: str, content: str, *, append: bool = False) -> Path:
+        self._require_writable("writing files")
+        target = self.resolve(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        mode = "a" if append else "w"
+        with open(target, mode, encoding="utf-8", newline="") as fh:
+            fh.write(content)
+        return target
+
+    def write_bytes(self, path: str, content: bytes, *,
+                    append: bool = False) -> Path:
+        self._require_writable("writing files")
+        target = self.resolve(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        mode = "ab" if append else "wb"
+        with open(target, mode) as fh:
+            fh.write(content)
+        return target
+
+    def mkdir(self, path: str) -> Path:
+        self._require_writable("creating directories")
+        target = self.resolve(path)
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+
+    def delete(self, path: str) -> bool:
+        self._require_writable("deleting files")
+        target = self.resolve(path)
+        if target == self.root:
+            raise SandboxViolation("refusing to delete the sandbox root itself")
+        if target.is_dir():
+            raise SandboxViolation(
+                f"{path!r} is a directory; recursive deletion is not permitted"
+            )
+        if not target.exists():
+            return False
+        target.unlink()
+        return True
+
+    # -------------------------------------------------------------- commands
     def check_command(self, command: str) -> None:
-        """Validate a shell command string before it is ever executed."""
-        self.prepare_command(command)
-
-    def prepare_command(self, command: str) -> list[str]:
-        """Validate `command` and return the argv that should be executed.
-
-        No shell is involved: the string is split into an argument vector and
-        handed straight to the program. That removes command substitution,
-        pipes, redirection and `sh -c` as escape routes, because those only
-        mean anything to a shell.
-        """
+        self._require_writable("running shell commands")
         if not self.allow_shell:
             raise SandboxViolation(
-                "shell execution is disabled; enable it explicitly in config"
+                "shell execution is disabled in settings; enable "
+                "tools.shell_enabled to allow it"
             )
-        if not command or not command.strip():
-            raise SandboxViolation("empty command")
-        if len(command) > 4_000:
-            raise SandboxViolation("command is too long")
-
-        # Quotes are stripped below, so look for metacharacters outside them.
-        outside_quotes = re.sub(r"'[^']*'|\"[^\"]*\"", "", command)
-        offenders = sorted(set(outside_quotes) & _SHELL_METACHARACTERS)
-        if offenders:
-            raise SandboxViolation(
-                "shell syntax is not supported; arguments are passed directly "
-                f"(found {''.join(offenders)!r})"
-            )
-
         lowered = command.lower()
-        for pattern in _DENIED_COMMANDS:
+        for pattern in DENIED_PATTERNS:
             if re.search(pattern, lowered):
                 raise SandboxViolation(
-                    f"command matches a denied pattern ({pattern})"
+                    f"command matches denied pattern {pattern!r}"
                 )
-
-        argv = shlex.split(command)
-        if not argv:
-            raise SandboxViolation("empty command")
-        program = os.path.basename(argv[0]).lower()
-        if program.endswith(".exe"):
-            program = program[:-4]
-        if program not in _ALLOWED_EXECUTABLES:
-            raise SandboxViolation(
-                f"{argv[0]!r} is not an allowed program; "
-                f"permitted: {', '.join(sorted(_ALLOWED_EXECUTABLES))}"
-            )
-
-        for part in argv:
-            cleaned = part.strip("\"'")
-            if any(s in cleaned.lower() for s in _SENSITIVE_PATH_PARTS):
-                raise SandboxViolation(f"command touches sensitive path {cleaned!r}")
-            if cleaned.startswith("/") or cleaned.startswith("~") or \
-                    cleaned.startswith(".."):
-                self.resolve(cleaned)
-
-        if program in _INTERPRETERS:
-            self._check_interpreter(argv)
-        return argv
-
-    def _check_interpreter(self, argv: list[str]) -> None:
-        """Allow running a script from the jail, never inline code.
-
-        ``python -c '...'`` is a full interpreter with no jail around it, which
-        would make the argv rewrite pointless. Only a script path is accepted.
-        """
-        for arg in argv[1:]:
-            if arg in {"-c", "-m"} or arg.startswith(("-c", "-m")):
-                raise SandboxViolation(
-                    "inline code execution (-c/-m) is not permitted; "
-                    "write a script inside the sandbox and run that"
-                )
-            if arg.startswith("-"):
+        for token in re.split(r"[\s;|&<>()]+", command):
+            cleaned = token.strip("\"'")
+            if not cleaned:
                 continue
-            self.resolve(arg)
+            # "--out=/tmp/x" hides a path after '='; check the value too.
+            candidates = [cleaned]
+            if "=" in cleaned:
+                candidates.append(cleaned.split("=", 1)[1])
+            for candidate in candidates:
+                self._check_path_token(candidate)
+
+    def _check_path_token(self, token: str) -> None:
+        if not token:
             return
-        raise SandboxViolation("no script path given")
-
-
-def default_sandbox_root(base: Path | str | None = None) -> Path:
-    if base:
-        return Path(base)
-    return Path(os.environ.get("NEXUS_SANDBOX") or (Path.cwd() / "data" / "sandbox"))
+        if any(part in token.lower() for part in SENSITIVE_PARTS):
+            raise SandboxViolation(
+                f"command references protected location {token!r}")
+        # A bare word has no path in it; only tokens that name a location are
+        # resolved. ".." alone counts, because it leaves the root by itself.
+        looks_like_path = (
+            "/" in token or "\\" in token
+            or token in (".", "..")
+            or token.startswith(("~", "$HOME", "${HOME}"))
+            or re.match(r"^[a-zA-Z]:", token) is not None
+        )
+        if not looks_like_path:
+            return
+        candidate = Path(token)
+        if not candidate.is_absolute():
+            # Relative paths are resolved against the root, which is where the
+            # command will actually run. Skipping this let "../outside/x" read
+            # a file outside the sandbox while the check said it was fine.
+            candidate = self.root / candidate
+        try:
+            self.resolve(candidate)
+        except SandboxViolation:
+            raise SandboxViolation(
+                f"command touches a path outside the sandbox: {token!r}"
+            ) from None

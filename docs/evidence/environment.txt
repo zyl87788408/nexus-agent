@@ -1,0 +1,13 @@
+Recorded verification environment
+=================================
+Date: 2026-12-19
+OS: Linux-6.8.0-155-generic-x86_64-with-glibc2.39
+Python: 3.12.3
+pytest: 9.2.0
+pluggy: 1.7.0
+Paramiko: 4.0.0
+setuptools: 84.2.1
+Display: Xvfb (real Tk desktop tests enabled)
+Repository base commit before Runtime 2.0.0 consolidation:
+5003c63bc8e452639986ee65292e3b1e511a4396
+Branch: runtime-v2

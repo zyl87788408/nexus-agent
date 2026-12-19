@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexus-agent-runtime"
+version = "2.0.0"
+description = "NEXUS Agent Runtime - local-first multi-agent execution framework"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+keywords = ["agent", "multi-agent", "runtime", "offline", "local-llm", "ollama", "ssh"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: X11 Applications",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.optional-dependencies]
+gui = []
+ssh = ["paramiko>=3.4,<5"]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+nexus = "nexus.__main__:main"
+nexus-verify-offline = "nexus.packaging.verify_offline:main"
+nexus-eval-agent = "nexus.evaluation.layers:main"
+
+[project.urls]
+Homepage = "https://github.com/zyl87788408/nexus-agent"
+Repository = "https://github.com/zyl87788408/nexus-agent"
+
+[tool.setuptools.packages.find]
+include = ["nexus*"]
+
+[tool.setuptools.package-data]
+nexus = ["resources/*", "ui/web_assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]

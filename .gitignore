@@ -1,47 +1,24 @@
-# Environments
-venv
-.venv/
-env/
-ENV/
-
-# Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-build/
-dist/
-*.egg-info/
-.eggs/
-
-# Testing / tooling
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.coverage
-htmlcov/
-
-# Local data & secrets
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+*.log
 .env
-.env.*
-data/*
-!data/.gitkeep
-# Generated server key (written 0600 next to the config)
-api.key
-*.key
 
-# Editor / OS
-.vscode/
-.idea/
-.DS_Store
+# Local data, databases, credentials and generated evidence
+data/
+nexus.json
+user-data/
+NEXUS-环境报告*.html
+NEXUS-diagnostic-report.html
+NEXUS-agent-eval*.json
 
-# Backups
-*.bak
-*.orig
-*.rej
-
-# Runtime state (never commit user data, databases or sandbox files)
-plugins/
-*.db
-*.db-journal
-*.jsonl
+# Local Windows build outputs
+packaging/windows/*.exe
+release/*.tmp

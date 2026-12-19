@@ -1,0 +1,18 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0
+rootdir: /opt/nexus-agent
+configfile: pyproject.toml
+collected 117 items
+
+tests/test_task_router.py ....................                           [ 17%]
+tests/test_team.py ....                                                  [ 20%]
+tests/test_model_adapter.py ...............                              [ 33%]
+tests/test_security_escape.py ...........................                [ 56%]
+tests/test_net_guard.py .................                                [ 70%]
+tests/test_recovery.py .......                                           [ 76%]
+tests/test_ssh.py ......                                                 [ 82%]
+tests/test_web_ui.py .......                                             [ 88%]
+tests/test_ui_desktop.py .............                                   [ 99%]
+tests/test_evaluation.py .                                               [100%]
+
+============================= 117 passed in 26.95s =============================

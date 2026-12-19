@@ -1,0 +1,40 @@
+{
+  "offline": true,
+  "model": {
+    "backend": "ollama",
+    "host": "http://127.0.0.1:11434",
+    "base_url": "https://api.openai.com/v1",
+    "api_key_env": "NEXUS_CLOUD_API_KEY",
+    "name": "",
+    "temperature": 0.2,
+    "context_limit": 8192,
+    "timeout": 180
+  },
+  "agent": {
+    "max_steps": 24,
+    "max_tool_calls": 40,
+    "max_retries": 2,
+    "repeat_limit": 3,
+    "max_replans": 1,
+    "max_empty_retries": 1,
+    "max_lie_retries": 2,
+    "plan_first": true,
+    "use_memory": true,
+    "memory_limit": 3
+  },
+  "tools": {
+    "shell_enabled": false,
+    "confirm_dangerous": true
+  },
+  "security": {
+    "write_scope": "workspace"
+  },
+  "ui": {
+    "theme": "dark",
+    "language": "zh"
+  },
+  "hardware": {
+    "auto_select": true,
+    "reserve_mb": 1024
+  }
+}

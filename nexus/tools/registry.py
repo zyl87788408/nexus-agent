@@ -1,15 +1,24 @@
-"""Tool registration, permission checks and invocation.
+"""Tool registration, permission enforcement and invocation.
 
-Every call goes through: permission check -> sandboxed execution -> structured
-result. A failing tool returns an error result instead of raising, so a broken
-plugin can never take down the engine.
+Every call passes: known tool -> permission scope -> optional human confirmation
+-> sandboxed handler. Failures come back as structured results instead of
+exceptions, because a broken tool must not kill a running task, and a refusal
+must be visible to the model so it can choose another approach.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from nexus.security.audit import AuditLog
+from nexus.security.policy import (
+    ConfirmationDenied,
+    Confirmer,
+    Permissions,
+    Scope,
+)
 from nexus.tools.sandbox import Sandbox, SandboxViolation
 
 
@@ -19,10 +28,24 @@ class ToolResult:
     output: Any = None
     error: str = ""
     tool: str = ""
+    denied: bool = False
 
-    def to_dict(self) -> dict:
-        return {"ok": self.ok, "output": self.output, "error": self.error,
-                "tool": self.tool}
+    def to_message(self) -> str:
+        """Compact text handed back to the model as the observation."""
+        if self.ok:
+            if isinstance(self.output, str):
+                return self.output
+            return json.dumps(self.output, ensure_ascii=False, default=str)
+        return f"ERROR: {self.error}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "output": self.output,
+            "error": self.error,
+            "tool": self.tool,
+            "denied": self.denied,
+        }
 
 
 @dataclass
@@ -30,34 +53,49 @@ class ToolSpec:
     name: str
     description: str
     handler: Callable[..., Any]
-    # Permission scope required to call it, checked against the grant list.
-    scope: str = "read"
-    # Schema hint for LLM tool-calling hosts.
-    parameters: dict = field(default_factory=dict)
+    scope: Scope | str = Scope.READ
+    parameters: dict[str, Any] = field(default_factory=dict)
     dangerous: bool = False
+    # A tool with no side effects (signalling completion, pure arithmetic)
+    # must keep working under the narrowest permission set, otherwise the agent
+    # can be starved of the only way it has to stop cleanly.
+    always_allowed: bool = False
+
+    def schema(self) -> dict[str, Any]:
+        """OpenAI-style function schema for the model."""
+        params = self.parameters or {"type": "object", "properties": {}}
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": params,
+            },
+        }
 
 
 class ToolRegistry:
-    def __init__(self, sandbox: Sandbox | None = None,
-                 allowed_scopes: set[str] | None = None):
-        self.sandbox = sandbox or Sandbox("data/sandbox")
-        self.allowed_scopes = allowed_scopes if allowed_scopes is not None else {
-            "read", "write", "compute"
-        }
+    def __init__(
+        self,
+        sandbox: Sandbox,
+        permissions: Permissions | None = None,
+        confirmer: Confirmer | None = None,
+        audit: AuditLog | None = None,
+    ) -> None:
+        self.sandbox = sandbox
+        self.permissions = permissions or Permissions()
+        self.confirmer = confirmer or Confirmer()
+        self.audit = audit
         self._tools: dict[str, ToolSpec] = {}
 
     # ------------------------------------------------------------- registry
-    def register(self, spec: ToolSpec, *, replace: bool = False) -> None:
+    def register(self, spec: ToolSpec) -> None:
         if not spec.name or not callable(spec.handler):
-            raise ValueError("tool needs a name and a callable handler")
-        if spec.name in self._tools and not replace:
-            raise ValueError(f"tool {spec.name!r} already registered")
-        # Dangerous tools may be *declared* without the scope being granted -
-        # they simply stay uncallable until the operator widens allowed_scopes.
+            raise ValueError("a tool needs a name and a callable handler")
+        if spec.name in self._tools:
+            raise ValueError(f"tool {spec.name!r} is already registered")
+        Scope.parse(spec.scope)
         self._tools[spec.name] = spec
-
-    def unregister(self, name: str) -> bool:
-        return self._tools.pop(name, None) is not None
 
     def get(self, name: str) -> ToolSpec | None:
         return self._tools.get(name)
@@ -65,151 +103,120 @@ class ToolRegistry:
     def names(self) -> list[str]:
         return sorted(self._tools)
 
-    def specs(self) -> list[dict]:
+    def schemas(self, names: set[str] | list[str] | tuple[str, ...] | None = None
+                ) -> list[dict[str, Any]]:
+        """Only permitted tools, optionally restricted to a routed task scope."""
+        selected = set(names) if names is not None else None
         return [
-            {"name": t.name, "description": t.description, "scope": t.scope,
-             "parameters": t.parameters,
-             "callable": t.scope in self.allowed_scopes}
+            t.schema() for t in self._tools.values()
+            if self._permitted(t) and (selected is None or t.name in selected)
+        ]
+
+    def describe(self) -> list[dict[str, Any]]:
+        return [
+            {"name": t.name, "description": t.description,
+             "scope": str(Scope.parse(t.scope).value),
+             "dangerous": t.dangerous,
+             "allowed": self._permitted(t)}
             for t in self._tools.values()
         ]
 
-    def grant(self, scope: str) -> None:
-        self.allowed_scopes = set(self.allowed_scopes) | {scope}
+    # ----------------------------------------------------------- invocation
+    def call(self, name: str, arguments: dict[str, Any] | None = None,
+             **kwargs: Any) -> ToolResult:
+        args = dict(arguments or {})
+        args.update(kwargs)
 
-    def revoke(self, scope: str) -> None:
-        self.allowed_scopes = set(self.allowed_scopes) - {scope}
-
-    # ---------------------------------------------------------- invocation
-    def call(self, name: str, /, **kwargs) -> ToolResult:
         spec = self._tools.get(name)
         if spec is None:
-            return ToolResult(False, error=f"unknown tool {name!r}", tool=name)
-        if spec.scope not in self.allowed_scopes:
-            return ToolResult(
-                False,
-                error=f"tool {name!r} requires scope {spec.scope!r} which is not granted",
-                tool=name,
+            return self._deny(name, f"unknown tool {name!r}", 0)
+
+        args = _normalise_arguments(spec, args)
+
+        if not self._permitted(spec):
+            return self._deny(
+                name,
+                f"tool {name!r} requires the {Scope.parse(spec.scope).value!r} "
+                f"permission, which is not granted",
+                1,
             )
+
+        if spec.dangerous:
+            try:
+                approved = self.confirmer.confirm(
+                    name, json.dumps(args, ensure_ascii=False)[:500]
+                )
+            except ConfirmationDenied as exc:
+                return self._deny(name, str(exc), 3)
+            if not approved:
+                return self._deny(name, "the user declined this action", 3)
+
         try:
-            output = spec.handler(**kwargs)
-            return ToolResult(True, output=output, tool=name)
+            output = spec.handler(**args)
         except SandboxViolation as exc:
-            return ToolResult(False, error=f"sandbox denied: {exc}", tool=name)
+            return self._deny(name, f"sandbox refused: {exc}", 2)
         except TypeError as exc:
-            return ToolResult(False, error=f"bad arguments: {exc}", tool=name)
-        except Exception as exc:  # a tool must never crash the engine
-            return ToolResult(False, error=f"{type(exc).__name__}: {exc}", tool=name)
+            return self._fail(name, f"invalid arguments: {exc}")
+        except FileNotFoundError as exc:
+            return self._fail(name, str(exc))
+        except Exception as exc:
+            return self._fail(name, f"{type(exc).__name__}: {exc}")
+
+        if self.audit:
+            self.audit.record("tool_ok", tool=name, args=args)
+        return ToolResult(ok=True, output=output, tool=name)
+
+    # ----------------------------------------------------------- internals
+    def _permitted(self, spec: ToolSpec) -> bool:
+        return spec.always_allowed or self.permissions.allows(spec.scope)
+
+    def _deny(self, name: str, reason: str, code: int) -> ToolResult:
+        if self.audit:
+            self.audit.record("tool_denied", tool=name, reason=reason, code=code)
+        return ToolResult(ok=False, error=reason, tool=name, denied=True)
+
+    def _fail(self, name: str, reason: str) -> ToolResult:
+        if self.audit:
+            self.audit.record("tool_error", tool=name, reason=reason)
+        return ToolResult(ok=False, error=reason, tool=name)
 
 
-# --------------------------------------------------------------- built-ins
-def build_default_registry(sandbox: Sandbox | None = None,
-                           allowed_scopes: set[str] | None = None) -> ToolRegistry:
-    registry = ToolRegistry(sandbox, allowed_scopes)
-    sb = registry.sandbox
-
-    registry.register(ToolSpec(
-        name="read_file",
-        description="Read a UTF-8 text file from the sandbox.",
-        scope="read",
-        parameters={"path": "str"},
-        handler=lambda path: sb.read_text(path),
-    ))
-    registry.register(ToolSpec(
-        name="write_file",
-        description="Write UTF-8 text to a file inside the sandbox.",
-        scope="write",
-        parameters={"path": "str", "content": "str"},
-        handler=lambda path, content: str(sb.write_text(path, content)),
-    ))
-    registry.register(ToolSpec(
-        name="list_dir",
-        description="List entries of a directory inside the sandbox.",
-        scope="read",
-        parameters={"path": "str"},
-        handler=lambda path=".": sb.list_dir(path),
-    ))
-    registry.register(ToolSpec(
-        name="python_eval",
-        description="Evaluate a restricted arithmetic/string Python expression.",
-        scope="compute",
-        parameters={"expression": "str"},
-        dangerous=True,
-        handler=_safe_eval,
-    ))
-    registry.register(ToolSpec(
-        name="run_shell",
-        description="Run a shell command inside the sandbox (opt-in).",
-        scope="shell",
-        parameters={"command": "str"},
-        dangerous=True,
-        handler=lambda command: _run_shell(sb, command),
-    ))
-    return registry
-
-
-_ALLOWED_NODES = {
-    "Expression", "BinOp", "UnaryOp", "Constant", "Name", "Load",
-    "Add", "Sub", "Mult", "Div", "FloorDiv", "Mod", "Pow",
-    "USub", "UAdd", "Compare", "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE",
-    "BoolOp", "And", "Or", "Not", "IfExp", "Call", "List", "Tuple", "Dict",
-}
-
-# Functions a calculation is allowed to reach. Anything else - and every
-# attribute access - stays out of reach, so an expression cannot walk
-# ``().__class__.__bases__`` into the interpreter and call os.system().
-_SAFE_CALLABLES = {
-    "abs": abs, "min": min, "max": max, "sum": sum, "round": round,
-    "len": len, "int": int, "float": float, "str": str, "bool": bool,
-    "sorted": sorted, "pow": pow, "divmod": divmod,
+# Small models rename arguments constantly ("file" for "path", "text" for
+# "content"). Rejecting those turns a solvable task into a failed one, so the
+# keys are mapped onto the declared names before the handler is called.
+ARGUMENT_ALIASES = {
+    "path": ("file", "filename", "filepath", "file_path", "dir", "directory",
+             "name"),
+    "content": ("text", "data", "body", "contents", "value"),
+    "pattern": ("glob", "glob_pattern", "query"),
+    "summary": ("message", "result", "answer", "output"),
+    "command": ("cmd", "expression", "expr"),
 }
 
 
-def _safe_eval(expression: str) -> Any:
-    """Evaluate a pure arithmetic/string expression, nothing more.
+def _normalise_arguments(spec: ToolSpec, args: dict[str, Any]) -> dict[str, Any]:
+    """Map misspelled keys onto the tool's declared parameters, drop the rest.
 
-    The AST whitelist alone is not a boundary: allowing ``Attribute`` plus
-    ``Call`` lets ``().__class__.__base__.__subclasses__()`` return real
-    classes, and one more subscript reaches a frame's globals - i.e. arbitrary
-    code execution. Attribute access is therefore banned outright, calls are
-    limited to a fixed set of builtins, and dunder names are rejected.
+    Unknown keys are dropped rather than passed through: a stray key would make
+    the handler raise ``TypeError`` and lose an otherwise valid call.
     """
-    import ast
+    declared = set((spec.parameters or {}).get("properties", {}))
+    if not declared:
+        return args
 
-    if len(expression) > 2_000:
-        raise ValueError("expression is too long")
-    try:
-        tree = ast.parse(expression, mode="eval")
-    except SyntaxError as exc:
-        raise ValueError(f"invalid expression: {exc}") from exc
-    for node in ast.walk(tree):
-        if type(node).__name__ not in _ALLOWED_NODES:
-            raise ValueError(
-                f"expression uses disallowed construct {type(node).__name__}"
-            )
-        if isinstance(node, ast.Name):
-            if node.id.startswith("__") or node.id not in _SAFE_CALLABLES and \
-                    not _is_constant_name(node.id):
-                raise ValueError(f"unknown name {node.id!r}")
-        if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name) or node.func.id not in _SAFE_CALLABLES:
-                raise ValueError("expression may only call a few builtins")
-            if node.keywords:
-                raise ValueError("keyword arguments are not supported")
-    return eval(compile(tree, "<nexus-eval>", "eval"),
-                {"__builtins__": {}}, dict(_SAFE_CALLABLES))
+    clean: dict[str, Any] = {}
+    leftovers: dict[str, Any] = {}
+    for key, value in args.items():
+        if key in declared:
+            clean[key] = value
+        else:
+            leftovers[key] = value
 
-
-def _is_constant_name(name: str) -> bool:
-    return name in {"True", "False", "None"}
-
-
-def _run_shell(sandbox: Sandbox, command: str) -> dict:
-    import subprocess
-
-    argv = sandbox.prepare_command(command)
-    proc = subprocess.run(
-        argv, shell=False, cwd=sandbox.root, capture_output=True,
-        text=True, timeout=sandbox.shell_timeout,
-    )
-    return {"returncode": proc.returncode, "stdout": proc.stdout[:10_000],
-            "stderr": proc.stderr[:4_000]}
+    for target, spellings in ARGUMENT_ALIASES.items():
+        if target not in declared or target in clean:
+            continue
+        for spelling in spellings:
+            if spelling in leftovers:
+                clean[target] = leftovers.pop(spelling)
+                break
+    return clean

@@ -1,0 +1,39 @@
+{
+  "date": "2026-12-19",
+  "branch": "runtime-v2",
+  "base_commit": "5003c63bc8e452639986ee65292e3b1e511a4396",
+  "environment": {
+    "python": "3.12.3",
+    "platform": "Linux-6.8.0-155-generic-x86_64-with-glibc2.39",
+    "pytest": "9.2.0",
+    "paramiko": "4.0.0",
+    "display": "Xvfb"
+  },
+  "full_suite": {
+    "command": "xvfb-run -a python -m pytest tests -q -o addopts=''",
+    "exit_code": 0,
+    "passed": 549,
+    "skipped": 4,
+    "failed": 0,
+    "duration_seconds": 191.03,
+    "raw_output": "pytest-output.txt"
+  },
+  "key_runtime_suite": {
+    "command": "xvfb-run -a python -m pytest -v tests/test_task_router.py tests/test_team.py tests/test_model_adapter.py tests/test_security_escape.py tests/test_net_guard.py tests/test_recovery.py tests/test_ssh.py tests/test_web_ui.py tests/test_ui_desktop.py tests/test_evaluation.py",
+    "exit_code": 0,
+    "passed": 117,
+    "skipped": 0,
+    "failed": 0,
+    "duration_seconds": 26.95,
+    "raw_output": "key-tests-verbose.txt"
+  },
+  "network_namespace_suite": {
+    "command": "unshare -n ... pytest tests/test_net_guard.py tests/test_shell_setting.py",
+    "exit_code": 0,
+    "passed": 28,
+    "skipped": 1,
+    "failed": 0,
+    "duration_seconds": 5.79,
+    "raw_output": "network-namespace-test.txt"
+  }
+}

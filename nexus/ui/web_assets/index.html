@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>NEXUS Agent Console</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <div id="token-gate" class="token-gate hidden">
+      <form id="token-form" class="card gate-card">
+        <h1>NEXUS Agent Console</h1>
+        <p>请输入启动终端显示的访问令牌。</p>
+        <input id="token-input" type="password" autocomplete="off" required>
+        <button type="submit">连接</button>
+        <p id="token-error" class="error"></p>
+      </form>
+    </div>
+
+    <div id="app" class="app hidden">
+      <header class="topbar">
+        <div>
+          <strong>NEXUS</strong>
+          <span id="header-meta" class="muted">正在读取状态…</span>
+        </div>
+        <div class="top-actions">
+          <button id="mode-button" type="button">切换模式</button>
+          <button id="refresh-button" type="button">刷新</button>
+        </div>
+      </header>
+
+      <div class="shell">
+        <nav class="nav" aria-label="主导航">
+          <div class="nav-brand">
+            <span class="brand-mark">N</span>
+            <span><strong>NEXUS</strong><small>Agent Console</small></span>
+          </div>
+          <button type="button" data-view="workbench" class="active">Agent 工作台</button>
+          <button type="button" data-view="tasks">任务管理</button>
+          <button type="button" data-view="models">模型中心</button>
+          <button type="button" data-view="tools">工具中心</button>
+          <button type="button" data-view="files">文件管理</button>
+          <button type="button" data-view="ssh">SSH 远程</button>
+          <button type="button" data-view="settings">系统设置</button>
+          <button type="button" data-view="logs">日志与状态</button>
+        </nav>
+
+        <main class="main">
+          <section id="view-workbench" class="view active">
+            <div class="section-head row-between">
+              <div>
+                <span class="eyebrow">LOCAL AI AUTOMATION</span>
+                <h2>Agent 工作台</h2>
+                <p class="muted">聊天、计算、文本处理、文件任务和远程操作统一在一个工作区完成。</p>
+              </div>
+              <span id="route-hint" class="chip">自动路由</span>
+            </div>
+            <div class="chat-panel">
+              <div id="chat-thread" class="chat-thread">
+                <article class="message assistant">
+                  <div class="avatar">N</div>
+                  <div class="bubble">
+                    <strong>NEXUS</strong>
+                    <p>你好，我是 NEXUS。直接输入任务即可；普通聊天不会误调工具，计算和文件操作会按任务需要启用。</p>
+                  </div>
+                </article>
+              </div>
+              <div class="composer">
+                <textarea id="goal" rows="3" placeholder="描述你要完成的任务，例如：总结下面这段文字，或读取 data.csv 并生成 total.txt"></textarea>
+                <div class="composer-actions">
+                  <span class="muted">Ctrl + Enter 运行</span>
+                  <div class="row">
+                    <button id="cancel-task" type="button" disabled>取消任务</button>
+                    <button id="run-task" class="primary" type="button">发送</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div id="approval-panel" class="card hidden">
+              <h3>需要确认</h3>
+              <div id="approval-list"></div>
+            </div>
+            <pre id="task-status" class="hidden">尚未运行</pre>
+            <pre id="task-result" class="hidden">等待任务</pre>
+          </section>
+
+          <section id="view-tasks" class="view">
+            <div class="section-head row-between">
+              <div>
+                <h2>任务管理</h2>
+                <p class="muted">来自真实任务账本，可查看步骤、错误和恢复状态。</p>
+              </div>
+              <button id="refresh-tasks" type="button">刷新</button>
+            </div>
+            <div id="tasks-list" class="stack"></div>
+          </section>
+
+          <section id="view-models" class="view">
+            <div class="section-head">
+              <h2>模型中心</h2>
+              <p id="models-summary" class="muted"></p>
+            </div>
+            <div class="grid two">
+              <div class="card">
+                <h3>已安装模型</h3>
+                <div class="row">
+                  <select id="model-select"></select>
+                  <button id="model-use" type="button">使用</button>
+                </div>
+                <p id="model-error" class="error"></p>
+              </div>
+              <div class="card">
+                <h3>下载本地模型</h3>
+                <div class="row">
+                  <input id="model-pull-name" placeholder="例如 qwen2.5:1.5b">
+                  <button id="model-pull" type="button">下载</button>
+                </div>
+                <p id="model-pull-result" class="muted"></p>
+              </div>
+            </div>
+            <div class="card">
+              <h3>模型目录</h3>
+              <div id="catalog-list" class="stack compact"></div>
+            </div>
+          </section>
+
+          <section id="view-tools" class="view">
+            <div class="section-head">
+              <h2>工具中心</h2>
+              <p class="muted">显示真实权限状态。危险工具必须通过 Agent 确认流程。</p>
+            </div>
+            <div id="tools-list" class="stack compact"></div>
+            <div class="card">
+              <h3>运行非危险工具</h3>
+              <div class="row">
+                <select id="tool-select"></select>
+                <button id="tool-run" type="button">运行</button>
+              </div>
+              <textarea id="tool-args" rows="4">{}</textarea>
+              <pre id="tool-output" class="output">尚未运行</pre>
+            </div>
+          </section>
+
+          <section id="view-files" class="view">
+            <div class="section-head">
+              <h2>文件管理</h2>
+              <p class="muted">所有路径都被限制在 NEXUS 工作区内。</p>
+            </div>
+            <div class="card">
+              <div class="row">
+                <input id="file-path" value="." aria-label="目录路径">
+                <button id="file-list-button" type="button">浏览</button>
+                <button id="file-mkdir" type="button">新建目录</button>
+                <label class="file-button">上传<input id="file-upload" type="file"></label>
+              </div>
+              <div id="file-entries" class="file-list"></div>
+            </div>
+            <div class="card">
+              <div class="row">
+                <input id="editor-path" placeholder="文件路径，例如 notes.txt">
+                <button id="file-read" type="button">读取</button>
+                <button id="file-save" class="primary" type="button">保存</button>
+                <button id="file-download" type="button">下载</button>
+                <button id="file-delete" class="danger" type="button">删除</button>
+              </div>
+              <textarea id="editor-content" rows="16" placeholder="UTF-8 文本内容"></textarea>
+              <p id="file-message" class="muted"></p>
+            </div>
+          </section>
+
+          <section id="view-ssh" class="view">
+            <div class="section-head">
+              <h2>SSH 远程管理</h2>
+              <p id="ssh-summary" class="muted">正在检查 SSH 后端…</p>
+            </div>
+            <div class="card">
+              <p id="ssh-unavailable" class="error hidden"></p>
+              <form id="ssh-form" class="ssh-form">
+                <input id="ssh-server-id" type="hidden">
+                <input id="ssh-host" placeholder="IP 或域名" required>
+                <input id="ssh-port" type="number" min="1" max="65535" value="22" required>
+                <input id="ssh-user" placeholder="用户名" required>
+                <select id="ssh-auth">
+                  <option value="password">密码</option>
+                  <option value="key">私钥</option>
+                </select>
+                <input id="ssh-secret" type="password" placeholder="密码或私钥内容">
+                <input id="ssh-passphrase" type="password" placeholder="私钥口令（不需要可留空）">
+                <input id="ssh-remote-root" placeholder="远程根目录，例如 /home/user">
+                <input id="ssh-allowed" placeholder="Agent 允许命令前缀，用逗号分隔">
+                <label class="check"><input id="ssh-agent" type="checkbox"> 允许 Agent 执行受限命令</label>
+                <button type="submit" class="primary">保存服务器</button>
+                <button id="ssh-reset" type="button">清空表单</button>
+              </form>
+              <p id="ssh-form-message" class="muted"></p>
+            </div>
+            <div class="grid two">
+              <div class="card">
+                <h3>服务器</h3>
+                <div id="ssh-servers" class="stack compact"></div>
+              </div>
+              <div class="card">
+                <h3>命令终端</h3>
+                <div class="row">
+                  <select id="ssh-terminal-server"></select>
+                  <button id="ssh-connect" type="button">连接</button>
+                  <button id="ssh-disconnect" type="button">断开</button>
+                </div>
+                <pre id="ssh-terminal-output" class="output terminal">未连接</pre>
+                <div class="row">
+                  <input id="ssh-command" placeholder="输入远程命令">
+                  <button id="ssh-run" type="button">执行</button>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <h3>远程文件</h3>
+              <div class="row">
+                <input id="ssh-file-path" value=".">
+                <button id="ssh-file-list" type="button">浏览</button>
+                <input id="ssh-upload-path" placeholder="远程文件路径">
+                <input id="ssh-upload-file" type="file">
+                <button id="ssh-upload" type="button">上传</button>
+              </div>
+              <div id="ssh-files" class="file-list"></div>
+              <p id="ssh-file-message" class="muted"></p>
+            </div>
+          </section>
+
+          <section id="view-settings" class="view">
+            <div class="section-head">
+              <h2>系统设置</h2>
+              <p class="muted">设置值写入现有配置文件，并通过真实运行路径生效。</p>
+            </div>
+            <form id="settings-form" class="settings-form"></form>
+          </section>
+
+          <section id="view-logs" class="view">
+            <div class="section-head row-between">
+              <div>
+                <h2>日志与运行状态</h2>
+                <p class="muted">状态来自当前进程，日志来自追加式审计文件。</p>
+              </div>
+              <button id="refresh-logs" type="button">刷新</button>
+            </div>
+            <div id="status-cards" class="grid four"></div>
+            <div class="card">
+              <h3>审计日志</h3>
+              <div id="audit-log" class="log-list">正在读取…</div>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+    <div id="toast" class="toast hidden" role="status"></div>
+  </body>
+</html>

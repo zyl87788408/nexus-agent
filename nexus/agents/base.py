@@ -1,18 +1,16 @@
-"""Specialist agent definitions and the contracts they fulfil."""
+"""Declarative specialist profiles for bounded multi-agent execution."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Callable
+from dataclasses import dataclass
 
 
-@dataclass
+@dataclass(frozen=True)
 class AgentProfile:
     name: str
     role: str
     system_prompt: str
-    # Tools this specialist may use; empty means "all registry tools".
-    tools: list[str] = field(default_factory=list)
+    tools: tuple[str, ...] = ()
 
 
 @dataclass
@@ -30,25 +28,24 @@ DEFAULT_PROFILES: dict[str, AgentProfile] = {
         role="researcher",
         system_prompt=(
             "You are the research specialist. Gather and summarize the facts "
-            "needed for the goal. Be concise and concrete."
+            "needed for the goal. Separate facts from assumptions and be concise."
         ),
     ),
     "engineer": AgentProfile(
         name="engineer",
         role="engineer",
         system_prompt=(
-            "You are the engineering specialist. Produce the concrete artifact "
-            "or procedure required, with exact steps."
+            "You are the engineering specialist. Produce a concrete, executable "
+            "solution or artifact plan with exact steps and risks."
         ),
     ),
     "reviewer": AgentProfile(
         name="reviewer",
         role="reviewer",
         system_prompt=(
-            "You are the review specialist. Check the other agents' work for "
-            "errors, gaps and contradictions. State a clear verdict."
+            "You are the review specialist. Check the goal and proposed solution "
+            "for errors, missing evidence, safety gaps and contradictions. "
+            "Give a clear verdict."
         ),
     ),
 }
-
-Summarizer = Callable[[str], str]
