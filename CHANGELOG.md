@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.1 — Desktop callback and branding fix
+
+- Route background model, SSH and multi-agent UI callbacks through a
+  thread-safe queue consumed by the Tk main loop. This fixes silent callback
+  loss that could leave a desktop operation stuck at “running”.
+- Rename the native shell branding to NEXUS Agent Runtime and improve dark
+  combobox styling.
+- Add a regression test proving worker callbacks execute on the Tk thread.
+
 ## 2.0.0 — NEXUS Agent Runtime
 
 - Consolidated the standalone offline agent into the formal NEXUS Agent Runtime

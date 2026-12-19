@@ -184,9 +184,10 @@ class NexusWindow:
         self._engine_probe_seq = 0
         self._engine_ticks = 0
         self._closed = False
+        self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
 
         self.root = tk.Tk()
-        self.root.title("NEXUS Agent")
+        self.root.title("NEXUS Agent Runtime")
         self.root.geometry("1280x800")
         self.root.minsize(980, 660)
         self.root.configure(bg=BG)
@@ -248,6 +249,11 @@ class NexusWindow:
                         foreground=FG_DIM, relief="flat")
         style.configure("TCombobox", fieldbackground=INPUT_BG,
                         background=BG_CARD, foreground=FG)
+        style.map("TCombobox",
+                  fieldbackground=[("readonly", INPUT_BG)],
+                  selectbackground=[("readonly", INPUT_BG)],
+                  selectforeground=[("readonly", FG)],
+                  foreground=[("readonly", FG)])
         style.configure("TEntry", fieldbackground=INPUT_BG,
                         foreground=FG, insertcolor=FG)
 
@@ -263,7 +269,7 @@ class NexusWindow:
             anchor="w", padx=18, pady=(20, 10))
         tk.Label(sidebar, text="NEXUS", bg=BG_SIDEBAR, fg=FG,
                  font=("Segoe UI", 15, "bold")).pack(anchor="w", padx=18)
-        tk.Label(sidebar, text="OFFLINE AGENT", bg=BG_SIDEBAR, fg=FG_DIM,
+        tk.Label(sidebar, text="AGENT RUNTIME", bg=BG_SIDEBAR, fg=FG_DIM,
                  font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=18, pady=(0, 18))
 
         self.nav_buttons: dict[str, tk.Button] = {}
@@ -1429,6 +1435,7 @@ class NexusWindow:
     # --------------------------------------------------------------- events
     def _pump(self) -> None:
         """Move queued worker events into the widgets on the UI thread."""
+        self._drain_ui_callbacks()
         if self.controller is not None:
             self.controller.drain()
         self._apply_engine_probe()
@@ -1487,11 +1494,19 @@ class NexusWindow:
         self.steps_view.see("end")
 
     def _ui_call(self, fn) -> None:
-        """Run ``fn`` on the Tk thread; workers must not touch widgets."""
-        try:
-            self.root.after(0, fn)
-        except Exception:
-            pass
+        """Queue a callback for the Tk thread; never touch Tk from workers."""
+        self._ui_queue.put(fn)
+
+    def _drain_ui_callbacks(self) -> None:
+        for _ in range(200):
+            try:
+                callback = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback()
+            except Exception as exc:
+                self._append_log(f"界面回调失败: {exc}")
 
     def _ask(self, question: str) -> bool:
         """Yes/no question for a conscious, user-initiated action."""

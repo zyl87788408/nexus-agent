@@ -7,6 +7,7 @@ missing system package is not a bug in NEXUS.
 from __future__ import annotations
 
 import os
+import threading
 import time
 
 import pytest
@@ -87,6 +88,21 @@ def test_native_navigation_switches_views(window):
     win._show_view("workbench")
     win.root.update()
     assert win.views["workbench"].winfo_ismapped()
+
+
+def test_worker_callbacks_are_delivered_through_the_tk_pump(window):
+    _, win = window
+    main_thread = threading.current_thread()
+    delivered = []
+    worker = threading.Thread(
+        target=lambda: win._ui_call(
+            lambda: delivered.append(threading.current_thread() is main_thread)),
+        daemon=True,
+    )
+    worker.start()
+    worker.join(timeout=3)
+    win._drain_ui_callbacks()
+    assert delivered == [True]
 
 
 def test_buttons_speak_the_configured_language(tmp_path):

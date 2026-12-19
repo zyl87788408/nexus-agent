@@ -33,7 +33,7 @@ def test_windows_batch_files_use_crlf():
 
 def test_installer_defaults_to_the_native_desktop_app():
     text = (PACKAGING / "installer.nsi").read_text(encoding="utf-8")
-    assert 'OutFile "NEXUS-Setup-2.0.0-win64.exe"' in text
+    assert 'OutFile "NEXUS-Setup-2.0.1-win64.exe"' in text
     assert "RequestExecutionLevel user" in text
     shortcut_lines = [
         line for line in text.splitlines()
@@ -45,8 +45,8 @@ def test_installer_defaults_to_the_native_desktop_app():
 
 
 def test_installer_only_zip_contains_the_setup_executable():
-    archive = RELEASE / "NEXUS-Installer-2.0.0-win64.zip"
+    archive = RELEASE / "NEXUS-Installer-2.0.1-win64.zip"
     with zipfile.ZipFile(archive) as z:
         names = z.namelist()
-    assert "NEXUS-Setup-2.0.0-win64.exe" in names
+    assert "NEXUS-Setup-2.0.1-win64.exe" in names
     assert not any("__pycache__" in name for name in names)

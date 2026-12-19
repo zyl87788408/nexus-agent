@@ -12,10 +12,10 @@
   "full_suite": {
     "command": "xvfb-run -a python -m pytest tests -q -o addopts=''",
     "exit_code": 0,
-    "passed": 549,
+    "passed": 550,
     "skipped": 4,
     "failed": 0,
-    "duration_seconds": 191.03,
+    "duration_seconds": 184.41,
     "raw_output": "pytest-output.txt"
   },
   "key_runtime_suite": {
