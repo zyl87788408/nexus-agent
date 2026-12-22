@@ -32,6 +32,8 @@ from nexus.runtime.task_router import (
     MODE_CALCULATE,
     MODE_CHAT,
     MODE_FILE,
+    MODE_SSH_FIND,
+    MODE_SSH_STATUS,
     MODE_TEXT,
     TaskRoute,
     TaskRouter,
@@ -200,7 +202,10 @@ class AgentLoop:
         result.provider = getattr(self.adapter, "name", "") or result.provider
         result.diagnostics.setdefault("tools_allowed", list(route.tools))
         result.diagnostics.setdefault(
-            "model_invoked", route.mode != MODE_CALCULATE)
+            "model_invoked",
+            route.mode not in (
+                MODE_CALCULATE, MODE_SSH_STATUS, MODE_SSH_FIND),
+        )
         if result.status == STOP_FINISHED and route.mode in (MODE_CHAT, MODE_TEXT):
             result.model = result.model or getattr(self.adapter, "model", "")
         self._remember(goal, result)
@@ -230,6 +235,9 @@ class AgentLoop:
         if route.mode == MODE_CALCULATE:
             return self._run_calculation(goal, route, cancel=cancel,
                                          on_step=on_step)
+        if route.mode in (MODE_SSH_STATUS, MODE_SSH_FIND):
+            return self._run_remote_tool(
+                goal, route, cancel=cancel, on_step=on_step)
 
         allowed_names = (
             set(route.tools) if route.mode in (MODE_FILE, MODE_AGENT)
@@ -318,6 +326,25 @@ class AgentLoop:
                                      model=reply.model,
                                      error="every tool call failed; the goal "
                                            "was not achieved")
+                missing_remote = self._missing_required_remote(route, steps)
+                if missing_remote:
+                    if lie_retries < self.max_lie_retries:
+                        lie_retries += 1
+                        messages.append({"role": "assistant",
+                                         "content": reply.content})
+                        messages.append({
+                            "role": "user",
+                            "content": self._remote_tool_nudge(
+                                missing_remote, allowed_names),
+                        })
+                        continue
+                    return RunResult(
+                        STOP_ERROR, steps=steps, messages=messages,
+                        model=reply.model,
+                        error=("the remote task did not execute a successful "
+                               f"SSH tool ({', '.join(missing_remote)}); "
+                               "model prose cannot replace real tool output"),
+                    )
                 lies = self._false_claims(reply.content)
                 if lies:
                     # Asking again is only safe while nothing has been claimed
@@ -359,7 +386,9 @@ class AgentLoop:
                                "finished"))
                 return RunResult(
                     STOP_FINISHED,
-                    summary=reply.content, steps=steps, messages=messages,
+                    summary=self._verified_remote_summary(
+                        route, steps) or reply.content,
+                    steps=steps, messages=messages,
                     model=reply.model,
                 )
 
@@ -481,6 +510,30 @@ class AgentLoop:
                                          error="every tool call before the "
                                                "finish failed; the goal was "
                                                "not achieved")
+                    missing_remote = self._missing_required_remote(
+                        route, steps[:-1])
+                    if missing_remote:
+                        if lie_retries < self.max_lie_retries:
+                            lie_retries += 1
+                            messages.append({
+                                "role": "assistant", "content": reply.content,
+                                "tool_calls": [call.to_wire()],
+                            })
+                            messages.append({
+                                "role": "tool", "tool_name": call.name,
+                                "content": self._remote_tool_nudge(
+                                    missing_remote, allowed_names),
+                            })
+                            steps.pop()
+                            last_signature = None
+                            break
+                        return RunResult(
+                            STOP_ERROR, steps=steps, messages=messages,
+                            model=reply.model,
+                            error=("the remote task never executed a "
+                                   "successful SSH tool; refusing to accept "
+                                   "the claimed completion"),
+                        )
                     lies = self._false_claims(summary)
                     if lies:
                         if lie_retries < self.max_lie_retries:
@@ -523,8 +576,11 @@ class AgentLoop:
                             error=(f"the goal asked for "
                                    f"{', '.join(missing)}, but it was never "
                                    f"written; the task is not finished"))
-                    return RunResult(STOP_FINISHED, summary=summary, steps=steps,
-                                     messages=messages, model=reply.model)
+                    verified = self._verified_remote_summary(
+                        route, steps[:-1])
+                    return RunResult(
+                        STOP_FINISHED, summary=verified or summary, steps=steps,
+                        messages=messages, model=reply.model)
 
                 messages.append({"role": "assistant", "content": reply.content,
                                  "tool_calls": [call.to_wire()]})
@@ -545,6 +601,15 @@ class AgentLoop:
                 "call 'finish' with a short summary after the requested work "
                 "has actually succeeded. All paths are relative to the "
                 "workspace.\n" + self.system_prompt
+            )
+        if route.mode == MODE_AGENT and route.required_any_tools:
+            return (
+                "You are NEXUS completing a remote SSH task. Use only the "
+                "provided SSH tools. Omit server_id when one server is "
+                "connected. Never invent command output or resource numbers. "
+                "Do not call finish until an SSH tool has returned a real "
+                "successful result; the runtime enforces this rule.\n"
+                + self.system_prompt
             )
         return self.system_prompt
 
@@ -661,6 +726,126 @@ class AgentLoop:
             diagnostics={"model_invoked": False,
                          "expression": route.expression},
         )
+
+    def _run_remote_tool(
+        self,
+        goal: str,
+        route: TaskRoute,
+        *,
+        cancel: Callable[[], bool] | None = None,
+        on_step: Callable[[Step], None] | None = None,
+    ) -> RunResult:
+        """Execute a fixed read-only SSH task without asking a model to guess."""
+        if cancel and cancel():
+            return RunResult(
+                STOP_CANCELLED, model=getattr(self.adapter, "model", ""))
+        if route.mode == MODE_SSH_STATUS:
+            tool_name, arguments = "ssh_status", {}
+        else:
+            tool_name = "ssh_find_path"
+            arguments = {"pattern": route.remote_query}
+        result = self.tools.call(tool_name, arguments)
+        step = Step(
+            index=1, tool=tool_name, arguments=arguments, ok=result.ok,
+            output=_stringify(result.output) if result.ok else "",
+            error=result.error, denied=result.denied,
+        )
+        steps = list(getattr(self, "_seeded_steps", [])) + [step]
+        if on_step:
+            on_step(step)
+        messages = [
+            {"role": "user", "content": goal},
+            {"role": "tool", "tool_name": tool_name,
+             "content": step.output or step.error},
+        ]
+        diagnostics = {
+            "model_invoked": False,
+            "tool": tool_name,
+        }
+        if not result.ok:
+            return RunResult(
+                STOP_DENIED if result.denied else STOP_ERROR,
+                steps=steps, messages=messages, error=result.error,
+                diagnostics=diagnostics,
+            )
+        output = result.output if isinstance(result.output, dict) else {}
+        summary = str(output.get("summary") or "").strip()
+        if not summary:
+            summary = _stringify(result.output)
+        return RunResult(
+            STOP_FINISHED, summary=summary, steps=steps, messages=messages,
+            diagnostics=diagnostics,
+        )
+
+    @staticmethod
+    def _remote_step_succeeded(step: Step) -> bool:
+        if not step.ok:
+            return False
+        try:
+            value = json.loads(step.output)
+        except (TypeError, json.JSONDecodeError):
+            return False
+        if not isinstance(value, dict):
+            return False
+        status = value.get("exit_status")
+        return status in (0, None) and not value.get("timed_out")
+
+    def _missing_required_remote(
+        self, route: TaskRoute, steps: list[Step],
+    ) -> tuple[str, ...]:
+        if not route.required_any_tools:
+            return ()
+        if any(
+            step.tool in route.required_any_tools
+            and self._remote_step_succeeded(step)
+            for step in steps
+        ):
+            return ()
+        return route.required_any_tools
+
+    @staticmethod
+    def _remote_tool_nudge(
+        missing: tuple[str, ...], allowed_names: set[str] | None,
+    ) -> str:
+        choices = ", ".join(missing)
+        prefix = (
+            "Allowed tools for this SSH task: "
+            f"{', '.join(sorted(allowed_names or missing))}. "
+        )
+        return (
+            prefix + f"The remote task has not succeeded. Call one of: "
+            f"{choices}. Do not claim completion or invent CPU, memory, disk, "
+            "process or path results before a real SSH tool returns success."
+        )
+
+    @staticmethod
+    def _verified_remote_summary(
+        route: TaskRoute, steps: list[Step],
+    ) -> str:
+        """Return actual SSH tool output instead of a model-written summary."""
+        if not route.required_any_tools:
+            return ""
+        parts: list[str] = []
+        for step in steps:
+            if (step.tool not in route.required_any_tools
+                    or not AgentLoop._remote_step_succeeded(step)):
+                continue
+            try:
+                output = json.loads(step.output)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if not isinstance(output, dict):
+                continue
+            summary = str(output.get("summary") or "").strip()
+            if summary:
+                parts.append(summary)
+            elif output.get("stdout"):
+                stdout = str(output["stdout"]).strip()
+                parts.append(
+                    f"[{step.tool} exit={output.get('exit_status')}]\n"
+                    f"{stdout[:3000]}"
+                )
+        return "\n\n".join(parts)[:6000]
 
     def _chat_with_retry(self, messages, schemas, cancel):
         """Call the model, retrying transient failures up to max_retries.

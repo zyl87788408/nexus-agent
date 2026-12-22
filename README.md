@@ -7,7 +7,7 @@ deterministic tools, coordinates specialist agents with bounded concurrency, and
 persists tasks, memory and audit records locally. The primary interface is an
 offline native desktop application. A browser control plane is optional.
 
-Version: **2.0.3** · License: **MIT**
+Version: **2.0.4** · License: **MIT**
 
 ## Core capabilities
 

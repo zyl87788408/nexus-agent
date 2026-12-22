@@ -16,6 +16,7 @@ import os
 import posixpath
 import re
 import secrets
+import shlex
 import socket
 import stat
 import tempfile
@@ -91,6 +92,32 @@ _HIGH_RISK = re.compile(
     r"systemctl\s+(stop|disable|mask)|service\s+\S+\s+stop"
     r")",
     re.I,
+)
+DEFAULT_AGENT_COMMANDS = (
+    "hostname",
+    "uptime",
+    "whoami",
+    "pwd",
+    "uname ",
+    "df ",
+    "free ",
+    "ps ",
+    "ls ",
+    "stat ",
+    "readlink ",
+)
+_STATUS_COMMAND = (
+    "LC_ALL=C sh -c '"
+    "printf \"HOST\\n\"; (hostname 2>/dev/null || uname -n); "
+    "printf \"\\nUPTIME_LOAD\\n\"; uptime 2>/dev/null; "
+    "cat /proc/loadavg 2>/dev/null; "
+    "printf \"\\nMEMORY\\n\"; (free -h 2>/dev/null || true); "
+    "printf \"\\nDISK\\n\"; (df -hP / 2>/dev/null || true); "
+    "printf \"\\nCPU_TOP\\n\"; (top -bn1 2>/dev/null | sed -n \"1,12p\") "
+    "|| true; "
+    "printf \"\\nPROCESSES\\n\"; "
+    "(ps -eo pid=,comm=,%cpu=,%mem= --sort=-%cpu 2>/dev/null | head -n 10) "
+    "|| true'"
 )
 
 
@@ -393,6 +420,10 @@ class SSHManager:
     def has_connected_agent_servers(self) -> bool:
         return bool(self.connected_agent_servers())
 
+    def has_connected_agent_server(self) -> bool:
+        """Compatibility alias matching the Agent runtime predicate."""
+        return self.has_connected_agent_servers()
+
     def _validated(self, value: dict[str, Any],
                    existing: _Server | None = None) -> _Server:
         host, port, username = _normalise_target(
@@ -435,8 +466,10 @@ class SSHManager:
         agent_enabled = bool(value.get(
             "agent_enabled", existing.agent_enabled if existing else False))
         if agent_enabled and not allowed:
-            raise ValueError(
-                "agent access requires at least one allowed command prefix")
+            # A connected server should be useful without asking the user to
+            # understand command-prefix policy. Persist an explicit read-only
+            # default; remote writes and dangerous commands stay denied.
+            allowed = list(DEFAULT_AGENT_COMMANDS)
         name = str(value.get(
             "name", existing.name if existing else f"{username}@{host}")).strip()
         if not name or len(name) > 120 or _CONTROL.search(name):
@@ -484,6 +517,22 @@ class SSHManager:
         self._audit("ssh_server_saved", server_id=server.server_id,
                     host=server.host, agent_enabled=server.agent_enabled)
         return server.public(server.server_id in self._sessions)
+
+    def enable_agent(self, server_id: str) -> dict[str, Any]:
+        """Grant the Agent the read-only default policy for one connection."""
+        with self._lock:
+            server = self._servers.get(server_id)
+            if server is None:
+                raise KeyError(f"no such SSH server: {server_id}")
+            if not server.allowed_commands:
+                server.allowed_commands = list(DEFAULT_AGENT_COMMANDS)
+            server.agent_enabled = True
+            self._save_servers()
+            public = server.public(server_id in self._sessions)
+        self._audit(
+            "ssh_agent_enabled", server_id=server_id,
+            allowed_commands=len(server.allowed_commands))
+        return public
 
     def delete_server(self, server_id: str) -> bool:
         self.disconnect(server_id)
@@ -716,6 +765,79 @@ class SSHManager:
                 f"command does not start with any allowed prefix for "
                 f"{server.name!r}")
         return self._exec(server.server_id, command, authorized=True)
+
+    def agent_status(self, server_id: str = "") -> dict[str, Any]:
+        """Return real host, resource, process and load information."""
+        server = self._agent_server(server_id)
+        result = self._exec(
+            server.server_id, _STATUS_COMMAND, authorized=True, timeout=20.0)
+        stdout = str(result.get("stdout") or "").strip()
+        stderr = str(result.get("stderr") or "").strip()
+        if not stdout:
+            detail = stderr or "remote command returned no data"
+            raise SSHCommandError(
+                f"status query on {server.name!r} returned no data: {detail}")
+        lines = [
+            f"已在 {server.name} ({server.host}) 实际执行只读状态查询。",
+            stdout[:6000],
+        ]
+        if stderr:
+            lines.append(f"远程 stderr:\n{stderr[:1000]}")
+        return {
+            "server_id": server.server_id,
+            "host": server.host,
+            "summary": "\n".join(lines),
+            "output": stdout,
+            "stderr": stderr,
+            "exit_status": result.get("exit_status"),
+            "duration_ms": result.get("duration_ms"),
+        }
+
+    def agent_find_path(
+        self, pattern: str = "nexus", server_id: str = "",
+    ) -> dict[str, Any]:
+        """Find an installed item by a validated name in common remote roots."""
+        value = str(pattern or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}", value):
+            raise RemotePolicyError(
+                "path query must be a 1..64 character name without slashes "
+                "or shell syntax")
+        server = self._agent_server(server_id)
+        match = shlex.quote(f"*{value}*")
+        command = (
+            "for root in \"$HOME\" /opt /srv /app /var/www /home "
+            "/usr/local; do "
+            "if [ -d \"$root\" ]; then "
+            f"find \"$root\" -maxdepth 5 -iname {match} -print 2>/dev/null; "
+            "fi; done | head -n 80"
+        )
+        result = self._exec(
+            server.server_id, command, authorized=True, timeout=30.0)
+        matches: list[str] = []
+        for line in str(result.get("stdout") or "").splitlines():
+            path = line.strip()
+            if path.startswith("/") and path not in matches:
+                matches.append(path)
+        if matches:
+            body = "\n".join(f"- {path}" for path in matches)
+            summary = (
+                f"已在 {server.name} ({server.host}) 的常见目录中查找名称包含 "
+                f"{value!r} 的路径，共找到 {len(matches)} 项：\n{body}"
+            )
+        else:
+            summary = (
+                f"已在 {server.name} ({server.host}) 的常见目录中实际查找名称"
+                f"包含 {value!r} 的路径，但没有找到匹配项。"
+            )
+        return {
+            "server_id": server.server_id,
+            "host": server.host,
+            "pattern": value,
+            "matches": matches,
+            "summary": summary,
+            "exit_status": result.get("exit_status"),
+            "duration_ms": result.get("duration_ms"),
+        }
 
     def _exec(self, server_id: str, command: str, *, authorized: bool,
               timeout: float = 30.0) -> dict[str, Any]:

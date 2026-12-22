@@ -793,6 +793,24 @@ function renderSSHServers() {
   }
 }
 
+function setSSHSecretVisible(visible) {
+  const field = $("ssh-secret").closest(".secret-field");
+  const button = $("ssh-secret-toggle");
+  field.classList.toggle("masked", !visible);
+  button.textContent = visible ? "隐藏" : "显示";
+  button.setAttribute("aria-pressed", visible ? "false" : "true");
+}
+
+function updateSSHAuthField() {
+  const isKey = $("ssh-auth").value === "key";
+  $("ssh-secret").placeholder = isKey
+    ? "粘贴 SSH 私钥内容；凭据不会回传到浏览器"
+    : "输入 SSH 密码；保存后仅保留加密凭据";
+  $("ssh-passphrase").placeholder = isKey
+    ? "私钥口令（不需要可留空）"
+    : "密码认证不需要填写此项";
+}
+
 async function saveSSHServer(event) {
   event.preventDefault();
   const body = {
@@ -803,17 +821,32 @@ async function saveSSHServer(event) {
     auth_type: $("ssh-auth").value,
     secret: $("ssh-secret").value,
     passphrase: $("ssh-passphrase").value,
-    remote_root: "/",
-    agent_enabled: true,
-    allowed_commands: ["*"],
+    remote_root: $("ssh-remote-root").value.trim() || "/",
+    agent_enabled: $("ssh-agent").checked,
+    allowed_commands: $("ssh-allowed").value
+      .split(",").map((value) => value.trim()).filter(Boolean),
   };
+  let saved;
   try {
-    await api("/api/ssh/servers", { method: "POST", body });
-    $("ssh-form-message").textContent = "服务器已安全保存，凭据已加密。";
-    resetSSHForm();
-    await loadSSH();
+    const response = await api("/api/ssh/servers", { method: "POST", body });
+    saved = response.server;
   } catch (error) {
     $("ssh-form-message").textContent = error.message;
+    return;
+  }
+  $("ssh-form-message").textContent =
+    "服务器已安全保存，正在连接并验证真实状态…";
+  resetSSHForm();
+  await loadSSH();
+  $("ssh-terminal-server").value = saved.id;
+  try {
+    await connectSSHServer(saved.id, Boolean(body.agent_enabled));
+    $("ssh-form-message").textContent = body.agent_enabled
+      ? "服务器已连接，Agent 可以读取真实系统状态。"
+      : "服务器已连接；Agent 授权未开启。";
+  } catch (error) {
+    $("ssh-form-message").textContent =
+      `服务器已保存，但连接失败：${error.message}`;
   }
 }
 
@@ -824,8 +857,12 @@ function resetSSHForm() {
   $("ssh-user").value = "";
   $("ssh-auth").value = "password";
   $("ssh-secret").value = "";
-  $("ssh-secret").placeholder = "密码或私钥内容";
   $("ssh-passphrase").value = "";
+  $("ssh-remote-root").value = "/";
+  $("ssh-allowed").value = "";
+  $("ssh-agent").checked = true;
+  setSSHSecretVisible(true);
+  updateSSHAuthField();
 }
 
 function editSSHServer(server) {
@@ -837,56 +874,79 @@ function editSSHServer(server) {
   $("ssh-secret").value = "";
   $("ssh-secret").placeholder = "留空表示保留现有加密凭据";
   $("ssh-passphrase").value = "";
+  $("ssh-remote-root").value = server.remote_root;
+  $("ssh-allowed").value = (server.allowed_commands || []).join(",");
+  $("ssh-agent").checked = Boolean(server.agent_enabled);
+  setSSHSecretVisible(true);
   $("ssh-form-message").textContent = "正在编辑服务器；凭据留空将保持不变。";
   $("ssh-host").focus();
 }
 
-async function connectSSH() {
-  const id = $("ssh-terminal-server").value;
-  if (!id) return toast("请先选择服务器");
-  if (state.offline) {
-    const accepted = window.confirm(
-      "SSH 需要访问远程网络，当前离线隔离模式会阻止连接。\n\n" +
-      "是否暂时切换到在线模式并继续连接？",
-    );
-    if (!accepted) return;
-    try {
-      renderHeader(await api("/api/mode", {
-        method: "POST",
-        body: { offline: false },
-      }));
-      toast("已暂时切换到在线模式");
-    } catch (modeError) {
-      return toast(modeError.message);
-    }
+async function ensureSSHOnline() {
+  if (!state.offline) return;
+  const accepted = window.confirm(
+    "SSH 需要访问远程网络，当前离线隔离模式会阻止连接。\n\n" +
+    "是否暂时切换到在线模式并继续连接？",
+  );
+  if (!accepted) throw new Error("已取消切换在线模式");
+  try {
+    renderHeader(await api("/api/mode", {
+      method: "POST",
+      body: { offline: false },
+    }));
+    toast("已暂时切换到在线模式");
+  } catch (modeError) {
+    throw new Error(modeError.message);
   }
+}
+
+async function connectSSHServer(id, enableAgent = true) {
+  await ensureSSHOnline();
+  const connectBody = { enable_agent: Boolean(enableAgent) };
   try {
     await api(`/api/ssh/servers/${encodeURIComponent(id)}/connect`, {
       method: "POST",
-      body: { agent_access: true },
+      body: connectBody,
     });
-    $("ssh-terminal-output").textContent = "已连接。";
-    await loadSSH();
   } catch (error) {
     if (error.payload && error.payload.trust_required) {
       const fingerprint = error.payload.host_key_fingerprint;
       const accepted = window.confirm(
         `首次连接 ${id}。\n\n服务器 Host Key 指纹：\n${fingerprint}\n\n请核对后再信任。`,
       );
-      if (!accepted) return;
-      try {
-        await api(`/api/ssh/servers/${encodeURIComponent(id)}/connect`, {
-          method: "POST",
-          body: { trust_fingerprint: fingerprint, agent_access: true },
-        });
-        $("ssh-terminal-output").textContent = "Host Key 已固定并连接。";
-        await loadSSH();
-        return;
-      } catch (retryError) {
-        toast(retryError.message);
-        return;
-      }
+      if (!accepted) throw new Error("已取消信任 Host Key");
+      await api(`/api/ssh/servers/${encodeURIComponent(id)}/connect`, {
+        method: "POST",
+        body: { ...connectBody, trust_fingerprint: fingerprint },
+      });
+    } else {
+      throw error;
     }
+  }
+  await loadSSH();
+  $("ssh-terminal-server").value = id;
+  if (!enableAgent) {
+    $("ssh-terminal-output").textContent = "已连接。Agent 授权未开启。";
+    return;
+  }
+  try {
+    const status = await api(
+      `/api/ssh/servers/${encodeURIComponent(id)}/status`,
+      { method: "POST", body: {} },
+    );
+    $("ssh-terminal-output").textContent = status.summary;
+  } catch (error) {
+    $("ssh-terminal-output").textContent =
+      `SSH 已连接，但实时状态查询失败：${error.message}`;
+  }
+}
+
+async function connectSSH() {
+  const id = $("ssh-terminal-server").value;
+  if (!id) return toast("请先选择服务器");
+  try {
+    await connectSSHServer(id, true);
+  } catch (error) {
     toast(error.message);
   }
 }
@@ -1237,6 +1297,12 @@ function wireEvents() {
   $("file-delete").addEventListener("click", deleteLocalFile);
   $("ssh-form").addEventListener("submit", saveSSHServer);
   $("ssh-reset").addEventListener("click", resetSSHForm);
+  $("ssh-secret-toggle").addEventListener("click", () => {
+    setSSHSecretVisible(
+      $("ssh-secret").closest(".secret-field").classList.contains("masked"),
+    );
+  });
+  $("ssh-auth").addEventListener("change", updateSSHAuthField);
   $("ssh-connect").addEventListener("click", connectSSH);
   $("ssh-disconnect").addEventListener("click", disconnectSSH);
   $("ssh-run").addEventListener("click", runSSHCommand);

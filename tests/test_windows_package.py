@@ -33,7 +33,7 @@ def test_windows_batch_files_use_crlf():
 
 def test_installer_defaults_to_the_native_desktop_app():
     text = (PACKAGING / "installer.nsi").read_text(encoding="utf-8")
-    assert 'OutFile "NEXUS-Setup-2.0.3-win64.exe"' in text
+    assert 'OutFile "NEXUS-Setup-2.0.4-win64.exe"' in text
     assert "RequestExecutionLevel user" in text
     shortcut_lines = [
         line for line in text.splitlines()
@@ -45,17 +45,19 @@ def test_installer_defaults_to_the_native_desktop_app():
 
 
 def test_installer_only_zip_contains_the_setup_executable():
-    archive = RELEASE / "NEXUS-Installer-2.0.3-win64.zip"
+    archive = RELEASE / "NEXUS-Installer-2.0.4-win64.zip"
     with zipfile.ZipFile(archive) as z:
         names = z.namelist()
-    assert "NEXUS-Setup-2.0.3-win64.exe" in names
+    assert "NEXUS-Setup-2.0.4-win64.exe" in names
     assert not any("__pycache__" in name for name in names)
 
 
 def test_portable_zip_contains_runtime_app_launcher_and_ssh_backend():
-    archive = RELEASE / "NEXUS-Portable-2.0.3-win64.zip"
+    archive = RELEASE / "NEXUS-Portable-2.0.4-win64.zip"
     with zipfile.ZipFile(archive) as z:
         names = set(z.namelist())
+        router = z.read("app/nexus/runtime/task_router.py")
+        console = z.read("app/nexus/ui/web_assets/index.html")
     required = {
         "Start-NEXUS.cmd",
         "launcher.py",
@@ -66,3 +68,5 @@ def test_portable_zip_contains_runtime_app_launcher_and_ssh_backend():
     }
     missing = required - names
     assert not missing, f"portable package is missing: {sorted(missing)}"
+    assert b"MODE_SSH_STATUS" in router
+    assert b"ssh-secret-toggle" in console

@@ -386,6 +386,26 @@ p { margin: 0 0 10px; }
 
 .ssh-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .ssh-form button { align-self: end; }
+.secret-field { grid-column: 1 / -1; display: flex; align-items: stretch; gap: 8px; }
+.secret-field textarea { flex: 1; min-height: 72px; }
+.secret-field.masked textarea { -webkit-text-security: disc; text-security: disc; }
+.ssh-form .secret-field button { align-self: stretch; }
+.ssh-advanced {
+  grid-column: 1 / -1;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: rgba(11, 17, 24, .55);
+  padding: 10px 12px;
+}
+.ssh-advanced[open] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.ssh-advanced summary { color: var(--muted); cursor: pointer; }
+.ssh-advanced[open] summary { grid-column: 1 / -1; }
+.ssh-advanced .check { grid-column: 1 / -1; }
+.ssh-hint { grid-column: 1 / -1; margin: 0; font-size: 12px; }
 .check { display: flex; align-items: center; gap: 8px; min-height: 38px; }
 .check input { width: auto; }
 

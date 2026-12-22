@@ -112,7 +112,7 @@ class App:
         )
         self.tools: ToolRegistry = self._build_tools()
         self.task_router = TaskRouter(
-            ssh_connected=self.ssh.has_connected_agent_servers)
+            remote_ready=self.ssh.has_connected_agent_servers)
         self.runner = TaskRunner(self._loop, self.store)
         self.runner.mark_interrupted()
         self._lock = threading.Lock()
@@ -284,6 +284,57 @@ class App:
                     "required": ["command"],
                 },
                 handler=self.ssh.agent_exec,
+            ))
+            registry.register(ToolSpec(
+                name="ssh_status",
+                description=(
+                    "Read the real hostname, uptime/load, CPU, memory, disk "
+                    "and top processes from the connected agent-authorized "
+                    "SSH server. Use this for server health checks; omit "
+                    "server_id when exactly one server is connected."
+                ),
+                scope=Scope.NETWORK,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "server_id": {
+                            "type": "string",
+                            "description": (
+                                "Optional for a single connected "
+                                "authorized server."),
+                        },
+                    },
+                    "required": [],
+                },
+                handler=self.ssh.agent_status,
+            ))
+            registry.register(ToolSpec(
+                name="ssh_find_path",
+                description=(
+                    "Search common directories on the connected "
+                    "agent-authorized SSH server for a name and return the "
+                    "real matching paths. Use this for questions such as "
+                    "'where is nexus installed?'."
+                ),
+                scope=Scope.NETWORK,
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "pattern": {
+                            "type": "string",
+                            "description": (
+                                "Plain name fragment such as nexus."),
+                        },
+                        "server_id": {
+                            "type": "string",
+                            "description": (
+                                "Optional for a single connected "
+                                "authorized server."),
+                        },
+                    },
+                    "required": ["pattern"],
+                },
+                handler=self.ssh.agent_find_path,
             ))
         return registry
 

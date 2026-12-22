@@ -18,6 +18,7 @@ paramiko = pytest.importorskip("paramiko")
 
 from nexus.core import net_guard
 from nexus.ssh.manager import (
+    DEFAULT_AGENT_COMMANDS,
     ConfirmationRequired,
     HostKeyMismatch,
     HostKeyUnverified,
@@ -450,15 +451,102 @@ def test_agent_can_operate_connected_server_without_server_id(
             saved["id"], trust_fingerprint=ssh_server.fingerprint())
         app.refresh_ssh_permissions()
 
-        result = app._loop().run("帮我看看服务器状态")
+        result = app._loop().run(
+            "SSH 连接远程服务器并执行 echo agent-auto")
         assert result.status == "finished"
         assert result.route == "agent"
-        assert result.summary == "远程检查完成"
+        assert "agent-auto" in result.summary
         assert "ran:echo agent-auto" in result.steps[0].output
         assert "ssh_exec" in adapter.tool_names[0]
         description = app.tools.get("ssh_exec").description
         assert "tester@127.0.0.1" in description
     finally:
+        app.close()
+
+
+def test_agent_defaults_are_readonly_and_auto_select_the_connected_server(
+        tmp_path, ssh_server):
+    manager = _password_manager(tmp_path)
+    saved = manager.save_server({
+        "host": "127.0.0.1",
+        "port": ssh_server.port,
+        "username": "tester",
+        "auth_type": "password",
+        "secret": "secret-pass",
+        "remote_root": "/",
+        "agent_enabled": False,
+    })
+    assert saved["agent_enabled"] is False
+
+    enabled = manager.enable_agent(saved["id"])
+    assert enabled["agent_enabled"] is True
+    assert enabled["allowed_commands"] == list(DEFAULT_AGENT_COMMANDS)
+    assert "rm " not in enabled["allowed_commands"]
+
+    manager.connect(saved["id"], trust_fingerprint=ssh_server.fingerprint())
+    status = manager.agent_status()
+    assert status["server_id"] == saved["id"]
+    assert "HOST" in status["output"]
+    assert "100%" not in status["summary"]
+
+    found = manager.agent_find_path("nexus")
+    assert found["pattern"] == "nexus"
+    assert found["matches"] == []
+    assert "没有找到" in found["summary"]
+    manager.disconnect_all()
+
+
+def test_web_connect_enables_agent_and_returns_real_remote_output(
+        tmp_path, ssh_server):
+    from nexus.core.app import App
+    from nexus.ui.web import create_server
+
+    app = App(root=tmp_path / "web-connect-home")
+    app.set_offline(False)
+    server, controller, _token = create_server(
+        app, host="127.0.0.1", port=0, token="web-token")
+    try:
+        saved = app.ssh.save_server({
+            "host": "127.0.0.1",
+            "port": ssh_server.port,
+            "username": "tester",
+            "auth_type": "password",
+            "secret": "secret-pass",
+            "remote_root": "/",
+            "agent_enabled": False,
+        })
+        assert saved["agent_enabled"] is False
+
+        code, connected = controller.dispatch(
+            "POST",
+            f"/api/ssh/servers/{saved['id']}/connect",
+            {},
+            {
+                "enable_agent": True,
+                "trust_fingerprint": ssh_server.fingerprint(),
+            },
+        )
+        assert code == 200 and connected["connected"] is True
+        current = app.ssh.status()["servers"][0]
+        assert current["agent_enabled"] is True
+        assert "network" in app.permissions.as_list()
+
+        result = app.tools.call("ssh_status", {})
+        assert result.ok
+        assert result.output["server_id"] == saved["id"]
+        assert "HOST" in result.output["summary"]
+
+        code, status = controller.dispatch(
+            "POST",
+            f"/api/ssh/servers/{saved['id']}/status",
+            {},
+            {},
+        )
+        assert code == 200
+        assert status["server_id"] == saved["id"]
+        assert "100%" not in status["summary"]
+    finally:
+        server.server_close()
         app.close()
 
 

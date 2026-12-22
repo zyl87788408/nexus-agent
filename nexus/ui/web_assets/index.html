@@ -188,12 +188,21 @@
                   <option value="password">密码</option>
                   <option value="key">私钥</option>
                 </select>
-                <input id="ssh-secret" type="password" placeholder="密码或私钥内容">
-                <input id="ssh-passphrase" type="password" placeholder="私钥口令（不需要可留空）">
-                <button type="submit" class="primary">保存服务器</button>
+                <div class="secret-field">
+                  <textarea id="ssh-secret" rows="3" autocomplete="off" spellcheck="false" placeholder="输入 SSH 密码或粘贴私钥"></textarea>
+                  <button id="ssh-secret-toggle" type="button" aria-pressed="false">隐藏</button>
+                </div>
+                <input id="ssh-passphrase" type="text" autocomplete="off" spellcheck="false" placeholder="私钥口令（不需要可留空）">
+                <details class="ssh-advanced">
+                  <summary>高级设置（可选）</summary>
+                  <input id="ssh-remote-root" value="/" placeholder="远程文件浏览根目录，默认 /">
+                  <input id="ssh-allowed" placeholder="Agent 命令前缀；留空自动使用安全只读策略">
+                  <label class="check"><input id="ssh-agent" type="checkbox" checked> 允许 Agent 使用这台服务器</label>
+                </details>
+                <p class="muted ssh-hint">连接后 Agent 可直接读取真实的主机状态、CPU、内存、磁盘和常见安装路径；高危命令不会自动放行。</p>
+                <button type="submit" class="primary">保存并连接</button>
                 <button id="ssh-reset" type="button">清空表单</button>
               </form>
-              <p class="muted">连接后 Agent 可直接协助操作此服务器；每条远程命令仍会先向你确认。</p>
               <p id="ssh-form-message" class="muted"></p>
             </div>
             <div class="grid two">

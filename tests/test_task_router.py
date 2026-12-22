@@ -21,6 +21,8 @@ from nexus.runtime.task_router import (
     MODE_CALCULATE,
     MODE_CHAT,
     MODE_FILE,
+    MODE_SSH_FIND,
+    MODE_SSH_STATUS,
     MODE_TEXT,
     TaskRouter,
     extract_arithmetic,
@@ -28,6 +30,7 @@ from nexus.runtime.task_router import (
 )
 from nexus.security.policy import Permissions, Scope
 from nexus.tools.builtin.files import build_registry
+from nexus.tools.registry import ToolSpec
 from nexus.tools.sandbox import Sandbox
 
 
@@ -202,3 +205,142 @@ def test_connected_ssh_routes_operational_questions_without_keyword_hacks():
 
     disconnected = TaskRouter(ssh_connected=lambda: False)
     assert disconnected.route("帮我看看磁盘和内存占用", tools).mode == MODE_CHAT
+
+
+def test_remote_status_and_path_queries_are_deterministic_and_narrow():
+    tools = [
+        "ssh_exec", "ssh_status", "ssh_find_path",
+        "calculate", "finish", "read_file",
+    ]
+    status = route_goal(
+        "检查当前连接服务器的 CPU、内存、磁盘和运行状态", tools)
+    assert status.mode == MODE_SSH_STATUS
+    assert status.tools == ("ssh_status",)
+    assert "calculate" not in status.tools
+
+    path_query = route_goal(
+        "看看我的nexus在哪个路径", tools, remote_ready=True)
+    assert path_query.mode == MODE_SSH_FIND
+    assert path_query.tools == ("ssh_find_path",)
+    assert path_query.remote_query == "nexus"
+    assert route_goal(
+        "看看我的nexus在哪个路径", tools,
+        remote_ready=False).mode not in (MODE_SSH_FIND, MODE_SSH_STATUS)
+
+
+def test_generic_ssh_route_never_exposes_calculate_or_file_tools():
+    tools = [
+        "ssh_exec", "ssh_status", "ssh_find_path",
+        "calculate", "finish", "read_file",
+    ]
+    route = route_goal("SSH 连接远程服务器并执行 uptime", tools)
+    assert route.mode == MODE_AGENT
+    assert set(route.tools) == {
+        "ssh_exec", "ssh_status", "ssh_find_path", "finish",
+    }
+    assert "calculate" not in route.tools
+    assert "read_file" not in route.tools
+    assert route.required_any_tools == (
+        "ssh_exec", "ssh_find_path", "ssh_status")
+
+
+def test_status_query_executes_real_tool_without_a_model_turn(tmp_path):
+    adapter = RecordingAdapter("qwen-test", [])
+    sandbox = Sandbox(tmp_path / "ws")
+    registry = build_registry(
+        sandbox, permissions=Permissions({Scope.READ, Scope.NETWORK}))
+    registry.register(ToolSpec(
+        name="ssh_status",
+        description="test status",
+        scope=Scope.NETWORK,
+        handler=lambda server_id="": {
+            "server_id": server_id or "one",
+            "exit_status": 0,
+            "summary": "真实状态：load 0.12，内存 310 MB，磁盘 41%",
+        },
+    ))
+    loop = AgentLoop(
+        adapter, registry, task_router=TaskRouter(remote_ready=lambda: True))
+    result = loop.run("检查当前连接服务器的 CPU、内存、磁盘和运行状态")
+
+    assert result.status == STOP_FINISHED
+    assert result.route == MODE_SSH_STATUS
+    assert result.diagnostics["model_invoked"] is False
+    assert adapter.calls == []
+    assert "load 0.12" in result.summary
+    assert "100%" not in result.summary
+    assert [step.tool for step in result.steps] == ["ssh_status"]
+
+
+def _remote_registry(tmp_path, *, fail=False, stdout="load average: 0.12"):
+    sandbox = Sandbox(tmp_path / "ws")
+    registry = build_registry(
+        sandbox,
+        permissions=Permissions({
+            Scope.READ, Scope.WRITE, Scope.COMPUTE, Scope.NETWORK,
+        }),
+    )
+
+    def execute(server_id="", command=""):
+        return {
+            "server_id": server_id or "one",
+            "command": command,
+            "stdout": "" if fail else stdout,
+            "stderr": "remote failure" if fail else "",
+            "exit_status": 1 if fail else 0,
+        }
+
+    registry.register(ToolSpec(
+        name="ssh_exec",
+        description="test ssh exec",
+        scope=Scope.NETWORK,
+        parameters={
+            "type": "object",
+            "properties": {
+                "server_id": {"type": "string"},
+                "command": {"type": "string"},
+            },
+            "required": ["command"],
+        },
+        handler=execute,
+    ))
+    return registry
+
+
+def test_remote_finish_is_rejected_until_an_ssh_tool_actually_succeeds(
+        tmp_path):
+    adapter = RecordingAdapter("qwen-test", [
+        ChatReply(tool_calls=[ToolCall(
+            "finish", {"summary": "CPU 100%，内存 100%，磁盘 100%"})]),
+    ])
+    loop = AgentLoop(
+        adapter, _remote_registry(tmp_path, fail=True),
+        task_router=TaskRouter(), max_lie_retries=0,
+    )
+    result = loop.run("SSH 连接远程服务器并执行 uptime")
+
+    assert result.status == "error"
+    assert result.summary == ""
+    assert "never executed" in result.error
+
+
+def test_remote_final_summary_uses_real_output_not_model_claims(tmp_path):
+    adapter = RecordingAdapter("qwen-test", [
+        ChatReply(tool_calls=[ToolCall(
+            "ssh_exec", {"command": "uptime"})]),
+        ChatReply(tool_calls=[ToolCall(
+            "finish", {"summary": "CPU 100%，运行状态正常"})]),
+    ])
+    loop = AgentLoop(
+        adapter, _remote_registry(
+            tmp_path, stdout="load average: 0.12, 0.20, 0.31"),
+        task_router=TaskRouter(),
+    )
+    result = loop.run("SSH 连接远程服务器并执行 uptime")
+
+    assert result.status == STOP_FINISHED
+    assert "load average: 0.12" in result.summary
+    assert "100%" not in result.summary
+    assert "calculate" not in {
+        tool["function"]["name"] for tool in adapter.calls[0]["tools"]
+    }

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.0.4 — Verified SSH Agent execution
+
+- Add deterministic, read-only SSH status and path lookup tools. Queries such
+  as checking CPU, memory, disk and running state no longer spend a model turn
+  or allow a model to invent percentages.
+- Restrict SSH task routing to SSH tools plus `finish`. A model cannot complete
+  a remote task until a real SSH tool succeeds, and final summaries are taken
+  from the actual remote output.
+- Simplify connection to a single “save and connect” flow with visible
+  password input, an optional hide button and collapsed advanced settings.
+- Enable connected servers with a read-only command allowlist instead of `*`;
+  dangerous commands and shell chaining remain blocked.
+- Preserve the 2.0.3 command centre, model diagnostics, local engine launch
+  and `signed by zyl`.
+
 ## 2.0.3 — Agent SSH bridge and signed command centre
 
 - Make connected SSH servers immediately usable by the Agent. A single live

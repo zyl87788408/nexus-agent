@@ -91,8 +91,10 @@ def test_web_static_is_available_and_api_requires_token(web):
     assert status == 200
     assert b"NEXUS Agent Console" in body
     assert b"signed by zyl" in body
-    assert b"ssh-remote-root" not in body
-    assert b"ssh-allowed" not in body
+    assert b'id="ssh-secret-toggle"' in body
+    assert b'<textarea id="ssh-secret"' in body
+    assert b"ssh-remote-root" in body
+    assert b"ssh-allowed" in body
     assert "Content-Security-Policy" in headers
 
     status, _headers, body = request(web, "GET", "/api/state", token=None)
@@ -282,14 +284,15 @@ def test_web_connect_can_enable_simple_agent_access(web, monkeypatch):
     )
     status, _headers, body = request(
         web, "POST", f"/api/ssh/servers/{server_id}/connect",
-        {"agent_access": True},
+        {"enable_agent": True},
     )
     assert status == 200 and body["connected"] is True
 
     status, _headers, body = request(web, "GET", "/api/ssh/status")
     saved = next(item for item in body["servers"] if item["id"] == server_id)
     assert saved["agent_enabled"] is True
-    assert saved["allowed_commands"] == ["*"]
+    assert "hostname" in saved["allowed_commands"]
+    assert "*" not in saved["allowed_commands"]
 
 
 def test_dangerous_tool_waits_for_explicit_browser_approval(web):

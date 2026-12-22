@@ -581,15 +581,12 @@ class WebController:
             return (200, {"deleted": True}
                     if deleted else (404, {"error": "server not found"}))
         if method == "POST" and action == "connect":
-            if body.get("agent_access"):
-                # The simplified console has no command-prefix form. Grant
-                # the connected server's Agent capability explicitly here;
-                # individual dangerous tool calls still require approval.
-                self.app.ssh.save_server({
-                    "remote_root": "/",
-                    "agent_enabled": True,
-                    "allowed_commands": ["*"],
-                }, server_id)
+            # The console uses an explicit read-only default policy. The old
+            # wildcard grant made every connected server execute arbitrary
+            # commands and was also disabled unless the UI remembered to set
+            # a hidden field.
+            if body.get("enable_agent"):
+                self.app.ssh.enable_agent(server_id)
                 self.app.refresh_ssh_permissions()
             result = self.app.ssh.connect(
                 server_id,
@@ -599,6 +596,8 @@ class WebController:
                 ),
             )
             return 200, result
+        if method == "POST" and action == "status":
+            return 200, self.app.ssh.agent_status(server_id)
         if method == "POST" and action == "disconnect":
             disconnected = self.app.ssh.disconnect(server_id)
             self.app.refresh_ssh_permissions()

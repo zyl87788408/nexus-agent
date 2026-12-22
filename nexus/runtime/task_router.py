@@ -16,18 +16,23 @@ import ast
 import re
 import unicodedata
 from dataclasses import dataclass
+from typing import Callable
 
 MODE_CHAT = "chat"
 MODE_TEXT = "text"
 MODE_CALCULATE = "calculate"
 MODE_FILE = "file"
 MODE_AGENT = "agent"
+MODE_SSH_STATUS = "ssh_status"
+MODE_SSH_FIND = "ssh_find_path"
 
 _FILE_TOOLS = {
     "list_dir", "read_file", "write_file", "make_dir", "delete_file",
     "find_files", "sum_column_to_file",
 }
 _ALWAYS_TOOLS = {"calculate", "finish"}
+_SSH_TOOLS = {"ssh_exec", "ssh_status", "ssh_find_path", "finish"}
+_SSH_CAPABILITY_TOOLS = {"ssh_exec", "ssh_status", "ssh_find_path"}
 
 
 @dataclass(frozen=True)
@@ -37,35 +42,53 @@ class TaskRoute:
     expression: str = ""
     tools: tuple[str, ...] = ()
     use_planner: bool = False
+    remote_query: str = ""
+    required_any_tools: tuple[str, ...] = ()
 
 
 class TaskRouter:
     """Routing interface with an optional live-SSH predicate."""
 
-    def __init__(self, *, ssh_connected=None) -> None:
-        self.ssh_connected = ssh_connected
+    def __init__(
+        self,
+        *,
+        remote_ready: Callable[[], bool] | None = None,
+        ssh_connected: Callable[[], bool] | None = None,
+    ) -> None:
+        # Keep the original constructor keyword for callers on 2.0.x while
+        # exposing the clearer name used by the new deterministic routes.
+        self.remote_ready = remote_ready or ssh_connected
+        self.ssh_connected = self.remote_ready
 
     def route(self, goal: str, available_tools: list[str] | tuple[str, ...]
               ) -> TaskRoute:
-        route = route_goal(goal, available_tools)
-        if route.mode != MODE_CHAT or "ssh_exec" not in available_tools:
-            return route
-        if self.ssh_connected is None or not self.ssh_connected():
+        ready = bool(self.remote_ready and self.remote_ready())
+        route = route_goal(goal, available_tools, remote_ready=ready)
+        if (route.mode != MODE_CHAT or not ready
+                or "ssh_exec" not in available_tools):
             return route
         if _REMOTE_OPERATION_INTENT.search(goal or ""):
+            selected = tuple(sorted(set(available_tools) & _SSH_TOOLS))
+            required = tuple(
+                sorted(set(available_tools) & _SSH_CAPABILITY_TOOLS))
             return TaskRoute(
                 mode=MODE_AGENT,
                 reason=(
                     "a connected SSH server can service this operational "
                     "request; the command still requires user confirmation"),
-                tools=tuple(sorted(available_tools)),
+                tools=selected,
                 use_planner=False,
+                required_any_tools=required,
             )
         return route
 
 
-def route_goal(goal: str, available_tools: list[str] | tuple[str, ...]
-               ) -> TaskRoute:
+def route_goal(
+    goal: str,
+    available_tools: list[str] | tuple[str, ...],
+    *,
+    remote_ready: bool = False,
+) -> TaskRoute:
     text = (goal or "").strip()
     tools = set(available_tools)
 
@@ -78,12 +101,40 @@ def route_goal(goal: str, available_tools: list[str] | tuple[str, ...]
             tools=("calculate",) if "calculate" in tools else (),
         )
 
-    if _has_ssh_intent(text) and "ssh_exec" in tools:
+    # Health checks and path lookups run a fixed, read-only backend tool
+    # directly. A small model must not be able to invent percentages when no
+    # remote command has succeeded.
+    if ("ssh_status" in tools
+            and _has_remote_status_intent(text, remote_ready=remote_ready)):
+        return TaskRoute(
+            mode=MODE_SSH_STATUS,
+            reason="the request asks for the status of a connected SSH server",
+            tools=("ssh_status",),
+        )
+
+    remote_query = (
+        extract_remote_path_query(text)
+        if remote_ready and "ssh_find_path" in tools
+        else ""
+    )
+    if remote_query:
+        return TaskRoute(
+            mode=MODE_SSH_FIND,
+            reason=("the request asks where an installed item is on the "
+                    "connected SSH server"),
+            tools=("ssh_find_path",),
+            remote_query=remote_query,
+        )
+
+    if _has_ssh_intent(text) and tools & _SSH_CAPABILITY_TOOLS:
+        selected = tuple(sorted(tools & _SSH_TOOLS))
+        required = tuple(sorted(tools & _SSH_CAPABILITY_TOOLS))
         return TaskRoute(
             mode=MODE_AGENT,
             reason="the request explicitly asks to operate a remote SSH server",
-            tools=tuple(sorted(tools)),
+            tools=selected,
             use_planner=True,
+            required_any_tools=required,
         )
 
     if _has_file_intent(text):
@@ -209,6 +260,40 @@ _SSH_INTENT = re.compile(
     r"(?:ssh|远程(?:服务器|主机|机器)|服务器|server)",
     re.I | re.S,
 )
+_SSH_SYSTEM_TERM = re.compile(
+    r"(?:\bcpu\b|处理器|内存|\bmemory\b|磁盘|硬盘|\bdisk\b|运行状态|"
+    r"\buptime\b|负载|\bload\b|系统信息|主机状态|服务器状态|"
+    r"\bprocess(?:es)?\b|进程状态)",
+    re.I,
+)
+_SSH_CONTEXT = re.compile(
+    r"(?:ssh|远程|服务器|主机|已连接|当前连接|这台机器|远端|remote|server)",
+    re.I,
+)
+_SSH_ACTIVE_CONTEXT = re.compile(
+    r"(?:当前|现在|这台|已连接|它上面|连接的服务|connected)",
+    re.I,
+)
+_SSH_EXPLICIT_COMMAND = re.compile(
+    r"(?:执行|运行|run|execute)\s*(?:远程\s*)?(?:命令\s*)?"
+    r"[A-Za-z][A-Za-z0-9_.-]*",
+    re.I,
+)
+_REMOTE_PATH_PATTERNS = (
+    re.compile(
+        r"(?:查看|检查|查找|寻找|定位|查询|看看|找)?\s*(?:我的)?\s*"
+        r"(?P<term>[A-Za-z0-9][A-Za-z0-9._-]{0,63})\s*"
+        r"(?:(?:的)?(?:安装)?(?:路径|位置|目录)|"
+        r"(?:在|位于)(?:哪(?:个|里|儿)?|什么)(?:路径|位置|目录)?|"
+        r"在哪(?:里|儿)?)",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:where\s+is|where\s+can\s+i\s+find|locate)\s+"
+        r"(?:my\s+)?(?P<term>[A-Za-z0-9][A-Za-z0-9._-]{0,63})\b",
+        re.I,
+    ),
+)
 _REMOTE_OPERATION_INTENT = re.compile(
     r"(?:检查|查看|看看|诊断|分析|监控|排查|确认).{0,24}"
     r"(?:服务器|主机|内存|磁盘|硬盘|处理器|cpu|负载|进程|服务|端口|日志|网络|系统|"
@@ -268,3 +353,29 @@ def _has_shell_intent(text: str) -> bool:
 
 def _has_ssh_intent(text: str) -> bool:
     return bool(_SSH_INTENT.search(text))
+
+
+def _has_remote_status_intent(text: str, *, remote_ready: bool) -> bool:
+    if not _SSH_SYSTEM_TERM.search(text):
+        return False
+    if _SSH_EXPLICIT_COMMAND.search(text):
+        return False
+    if _SSH_CONTEXT.search(text) or _SSH_ACTIVE_CONTEXT.search(text):
+        return True
+    # A connected-server follow-up such as "看看 CPU 和内存" is remote work.
+    # Requiring two terms prevents a general CPU-architecture question from
+    # being redirected while a server happens to be connected.
+    terms = _SSH_SYSTEM_TERM.findall(text)
+    return remote_ready and len(terms) >= 2
+
+
+def extract_remote_path_query(text: str) -> str:
+    """Extract a safe name fragment from a remote path-location request."""
+    for pattern in _REMOTE_PATH_PATTERNS:
+        match = pattern.search(text or "")
+        if not match:
+            continue
+        term = match.group("term").strip("._-")
+        if term:
+            return term
+    return ""
