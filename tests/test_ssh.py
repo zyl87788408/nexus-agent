@@ -293,6 +293,23 @@ def test_password_auth_command_policy_and_sftp(tmp_path, ssh_server):
     manager.disconnect_all()
 
 
+def test_agent_can_use_the_only_connected_server_without_an_id(
+        tmp_path, ssh_server):
+    manager = _password_manager(tmp_path)
+    saved = _save_password_server(manager, ssh_server)
+    manager.connect(saved["id"], trust_fingerprint=ssh_server.fingerprint())
+
+    connected = manager.connected_agent_servers()
+    assert [item["id"] for item in connected] == [saved["id"]]
+    result = manager.agent_exec("", "echo automatic-server")
+    assert "ran:echo automatic-server" in result["stdout"]
+    assert result["authorized"] is True
+    manager.save_server({"allowed_commands": ["*"]}, saved["id"])
+    wildcard = manager.agent_exec("", "pwd")
+    assert "ran:pwd" in wildcard["stdout"]
+    manager.disconnect_all()
+
+
 def test_private_key_auth_and_symlink_escape_protection(tmp_path, ssh_server):
     manager = _password_manager(tmp_path)
     buffer = io.StringIO()
@@ -366,8 +383,81 @@ def test_app_registers_agent_ssh_tool_with_least_privilege(tmp_path, ssh_server)
         })
         app.refresh_ssh_permissions()
         assert "network" in app.permissions.as_list()
-        assert app.tools.get("ssh_exec").dangerous is True
+        ssh_tool = app.tools.get("ssh_exec")
+        assert ssh_tool.dangerous is True
+        assert ssh_tool.parameters["required"] == ["command"]
         assert saved["agent_enabled"] is True
+    finally:
+        app.close()
+
+
+def test_agent_can_operate_connected_server_without_server_id(
+        tmp_path, ssh_server):
+    from nexus.core.app import App
+    from nexus.model.adapter import ChatReply, ModelInfo, ToolCall
+
+    class Scripted:
+        name = "scripted"
+        model = "scripted-model"
+
+        def __init__(self):
+            self.replies = [
+                ChatReply(tool_calls=[
+                    ToolCall("ssh_exec", {"command": "echo agent-auto"}),
+                ], model=self.model),
+                ChatReply(tool_calls=[
+                    ToolCall("finish", {"summary": "远程检查完成"}),
+                ], model=self.model),
+            ]
+            self.tool_names = []
+
+        def available(self):
+            return True
+
+        def list_models(self):
+            return [ModelInfo(name=self.model)]
+
+        def supports_tools(self, model):
+            return True
+
+        def unload(self, model):
+            return False
+
+        def chat(self, messages, *, tools=None, temperature=None,
+                 max_tokens=None):
+            self.tool_names.append({
+                (item.get("function") or {}).get("name")
+                for item in (tools or [])
+            })
+            return self.replies.pop(0)
+
+    adapter = Scripted()
+    app = App(root=tmp_path / "agent-ssh", adapter=adapter)
+    try:
+        app.set_offline(False)
+        app.confirmer.set_callback(lambda _action, _detail: True)
+        saved = app.ssh.save_server({
+            "host": "127.0.0.1",
+            "port": ssh_server.port,
+            "username": "tester",
+            "auth_type": "password",
+            "secret": "secret-pass",
+            "remote_root": "/",
+            "agent_enabled": True,
+            "allowed_commands": ["*"],
+        })
+        app.ssh.connect(
+            saved["id"], trust_fingerprint=ssh_server.fingerprint())
+        app.refresh_ssh_permissions()
+
+        result = app._loop().run("帮我看看服务器状态")
+        assert result.status == "finished"
+        assert result.route == "agent"
+        assert result.summary == "远程检查完成"
+        assert "ran:echo agent-auto" in result.steps[0].output
+        assert "ssh_exec" in adapter.tool_names[0]
+        description = app.tools.get("ssh_exec").description
+        assert "tester@127.0.0.1" in description
     finally:
         app.close()
 

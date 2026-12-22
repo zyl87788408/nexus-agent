@@ -111,7 +111,8 @@ class App:
             auto_deny=bool(self.config.get("tools.confirm_dangerous")),
         )
         self.tools: ToolRegistry = self._build_tools()
-        self.task_router = TaskRouter()
+        self.task_router = TaskRouter(
+            ssh_connected=self.ssh.has_connected_agent_servers)
         self.runner = TaskRunner(self._loop, self.store)
         self.runner.mark_interrupted()
         self._lock = threading.Lock()
@@ -248,22 +249,39 @@ class App:
             shell_enabled=bool(self.config.get("tools.shell_enabled")),
         )
         if self.ssh.available:
+            connected = self.ssh.connected_agent_servers()
+            server_hint = ""
+            if connected:
+                server_hint = " Currently connected: " + ", ".join(
+                    f"{item['name']} [server_id={item['id']}]"
+                    for item in connected
+                ) + "."
             registry.register(ToolSpec(
                 name="ssh_exec",
                 description=(
-                    "Run one explicitly authorized command on a configured "
-                    "SSH server. The server's allowed command prefixes are "
-                    "enforced by the backend."
+                    "Run one command through the user's connected SSH "
+                    "server. Use this for server diagnostics or remote "
+                    "operations. Omit server_id when exactly one server is "
+                    "connected; NEXUS selects it automatically. Every call "
+                    "requires the user's confirmation, and shell chaining or "
+                    "redirection is rejected." + server_hint
                 ),
                 scope=Scope.NETWORK,
                 dangerous=True,
                 parameters={
                     "type": "object",
                     "properties": {
-                        "server_id": {"type": "string"},
-                        "command": {"type": "string"},
+                        "server_id": {
+                            "type": "string",
+                            "description": (
+                                "Optional when one server is connected."),
+                        },
+                        "command": {
+                            "type": "string",
+                            "description": "One non-chained remote command.",
+                        },
                     },
-                    "required": ["server_id", "command"],
+                    "required": ["command"],
                 },
                 handler=self.ssh.agent_exec,
             ))
@@ -272,6 +290,10 @@ class App:
     def refresh_ssh_permissions(self) -> None:
         """Apply the network scope when an SSH server grants agent access."""
         self._apply_scopes()
+        # The SSH schema names the currently connected server and whether it
+        # is usable. Rebuilding keeps that context accurate after connect,
+        # disconnect and server deletion.
+        self.tools = self._build_tools()
 
     def _loop(self) -> AgentLoop:
         return AgentLoop(

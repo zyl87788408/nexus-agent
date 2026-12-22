@@ -771,7 +771,7 @@ function renderSSHServers() {
         h("strong", { text: server.name }),
         h("div", {
           class: "meta",
-          text: `${server.username}@${server.host}:${server.port} · 根目录 ${server.remote_root}`,
+          text: `${server.username}@${server.host}:${server.port}`,
         }),
         h("div", { class: "meta" },
           h("span", {
@@ -780,8 +780,8 @@ function renderSSHServers() {
           }),
           " ",
           h("span", {
-            class: `badge ${server.agent_enabled ? "warn" : ""}`,
-            text: server.agent_enabled ? "Agent 受限授权" : "仅人工操作",
+            class: `badge ${server.agent_enabled ? "ok" : "warn"}`,
+            text: server.agent_enabled ? "Agent 可用" : "连接后启用 Agent",
           }),
         ),
       ),
@@ -803,9 +803,9 @@ async function saveSSHServer(event) {
     auth_type: $("ssh-auth").value,
     secret: $("ssh-secret").value,
     passphrase: $("ssh-passphrase").value,
-    remote_root: $("ssh-remote-root").value.trim() || "/",
-    agent_enabled: $("ssh-agent").checked,
-    allowed_commands: $("ssh-allowed").value.split(",").map((v) => v.trim()).filter(Boolean),
+    remote_root: "/",
+    agent_enabled: true,
+    allowed_commands: ["*"],
   };
   try {
     await api("/api/ssh/servers", { method: "POST", body });
@@ -826,9 +826,6 @@ function resetSSHForm() {
   $("ssh-secret").value = "";
   $("ssh-secret").placeholder = "密码或私钥内容";
   $("ssh-passphrase").value = "";
-  $("ssh-remote-root").value = "/";
-  $("ssh-allowed").value = "";
-  $("ssh-agent").checked = false;
 }
 
 function editSSHServer(server) {
@@ -840,9 +837,6 @@ function editSSHServer(server) {
   $("ssh-secret").value = "";
   $("ssh-secret").placeholder = "留空表示保留现有加密凭据";
   $("ssh-passphrase").value = "";
-  $("ssh-remote-root").value = server.remote_root;
-  $("ssh-allowed").value = (server.allowed_commands || []).join(",");
-  $("ssh-agent").checked = Boolean(server.agent_enabled);
   $("ssh-form-message").textContent = "正在编辑服务器；凭据留空将保持不变。";
   $("ssh-host").focus();
 }
@@ -869,7 +863,7 @@ async function connectSSH() {
   try {
     await api(`/api/ssh/servers/${encodeURIComponent(id)}/connect`, {
       method: "POST",
-      body: {},
+      body: { agent_access: true },
     });
     $("ssh-terminal-output").textContent = "已连接。";
     await loadSSH();
@@ -883,7 +877,7 @@ async function connectSSH() {
       try {
         await api(`/api/ssh/servers/${encodeURIComponent(id)}/connect`, {
           method: "POST",
-          body: { trust_fingerprint: fingerprint },
+          body: { trust_fingerprint: fingerprint, agent_access: true },
         });
         $("ssh-terminal-output").textContent = "Host Key 已固定并连接。";
         await loadSSH();

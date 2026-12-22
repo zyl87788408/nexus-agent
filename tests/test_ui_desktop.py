@@ -90,6 +90,30 @@ def test_window_builds_with_all_widgets(window):
     assert win.mode_chip.cget("text")
     assert win.engine_chip.cget("text")
     assert win.model_chip.cget("text")
+    assert "zyl" in win.signature_label.cget("text").lower()
+    assert "zyl" in win.root.title().lower()
+
+
+def test_agent_quick_actions_fill_the_mission_composer(window):
+    _, win = window
+    assert len(win.quick_buttons) >= 3
+    win.quick_buttons[0].invoke()
+    win.root.update()
+    assert "服务器" in win.goal_entry.get("1.0", "end")
+    assert win.vm.goal
+
+
+def test_simplified_ssh_form_hides_advanced_fields_and_enables_agent(window):
+    _, win = window
+    assert not hasattr(win, "ssh_agent_var")
+    assert "root" not in win.ssh_vars
+    assert "allowed" not in win.ssh_vars
+    win.ssh_vars["host"].set("127.0.0.1")
+    win.ssh_vars["user"].set("operator")
+    payload = win._ssh_payload()
+    assert payload["remote_root"] == "/"
+    assert payload["agent_enabled"] is True
+    assert payload["allowed_commands"] == ["*"]
 
 
 def test_native_navigation_switches_views(window):
@@ -127,7 +151,7 @@ def test_buttons_speak_the_configured_language(tmp_path):
         pytest.skip(f"cannot open a Tk window: {exc}")
     win.root.update()
     try:
-        assert win.start_btn.cget("text") == "运行"
+        assert win.start_btn.cget("text") == "启动 Agent"
         assert win.cancel_btn.cget("text") == "停止"
         assert win.workspace_label.cget("text").startswith("工作目录")
     finally:

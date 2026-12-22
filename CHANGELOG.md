@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.3 — Agent SSH bridge and signed command centre
+
+- Make connected SSH servers immediately usable by the Agent. A single live
+  server no longer requires the model to know an opaque server ID, and the
+  Agent tool advertises the currently connected endpoint.
+- Auto-enable Agent access when connecting a server saved by an older version.
+  Every Agent remote command still requires explicit confirmation, and shell
+  chaining/redirection remains blocked.
+- Route operational questions such as “看看内存和磁盘” to the connected SSH
+  server without keyword-specific prompt hacks, while ordinary chat stays
+  tool-free.
+- Simplify the SSH form to host, port, username, authentication and credential.
+  Manual terminal and remote files moved to a secondary premium-styled tab.
+- Redesign the native desktop as an Agent command centre with an Agent core
+  mark, mission composer, quick actions, execution trace, live Agent stream,
+  state badges and an explicit `zyl` signature.
+- Add the `zyl` signature and premium backdrop treatment to the optional
+  browser console.
+
 ## 2.0.2 — SSH, model response and native UI repair
 
 - Make the SSH connection flow explicit: offline isolation is shown before

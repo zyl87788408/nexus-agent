@@ -22,6 +22,7 @@
       <header class="topbar">
         <div>
           <strong>NEXUS</strong>
+          <span class="signature-badge">signed by zyl</span>
           <span id="header-meta" class="muted">正在读取状态…</span>
         </div>
         <div class="top-actions">
@@ -34,7 +35,7 @@
         <nav class="nav" aria-label="主导航">
           <div class="nav-brand">
             <span class="brand-mark">N</span>
-            <span><strong>NEXUS</strong><small>Agent Console</small></span>
+            <span><strong>NEXUS</strong><small>Agent Console · zyl</small></span>
           </div>
           <button type="button" data-view="workbench" class="active">Agent 工作台</button>
           <button type="button" data-view="tasks">任务管理</button>
@@ -189,12 +190,10 @@
                 </select>
                 <input id="ssh-secret" type="password" placeholder="密码或私钥内容">
                 <input id="ssh-passphrase" type="password" placeholder="私钥口令（不需要可留空）">
-                <input id="ssh-remote-root" placeholder="远程根目录，例如 /home/user">
-                <input id="ssh-allowed" placeholder="Agent 允许命令前缀，用逗号分隔">
-                <label class="check"><input id="ssh-agent" type="checkbox"> 允许 Agent 执行受限命令</label>
                 <button type="submit" class="primary">保存服务器</button>
                 <button id="ssh-reset" type="button">清空表单</button>
               </form>
+              <p class="muted">连接后 Agent 可直接协助操作此服务器；每条远程命令仍会先向你确认。</p>
               <p id="ssh-form-message" class="muted"></p>
             </div>
             <div class="grid two">

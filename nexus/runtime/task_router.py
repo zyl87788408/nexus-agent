@@ -40,11 +40,28 @@ class TaskRoute:
 
 
 class TaskRouter:
-    """Small, stateless interface used by the composition root."""
+    """Routing interface with an optional live-SSH predicate."""
+
+    def __init__(self, *, ssh_connected=None) -> None:
+        self.ssh_connected = ssh_connected
 
     def route(self, goal: str, available_tools: list[str] | tuple[str, ...]
               ) -> TaskRoute:
-        return route_goal(goal, available_tools)
+        route = route_goal(goal, available_tools)
+        if route.mode != MODE_CHAT or "ssh_exec" not in available_tools:
+            return route
+        if self.ssh_connected is None or not self.ssh_connected():
+            return route
+        if _REMOTE_OPERATION_INTENT.search(goal or ""):
+            return TaskRoute(
+                mode=MODE_AGENT,
+                reason=(
+                    "a connected SSH server can service this operational "
+                    "request; the command still requires user confirmation"),
+                tools=tuple(sorted(available_tools)),
+                use_planner=False,
+            )
+        return route
 
 
 def route_goal(goal: str, available_tools: list[str] | tuple[str, ...]
@@ -187,9 +204,20 @@ _SHELL_INTENT = re.compile(
 )
 _SSH_INTENT = re.compile(
     r"(?:ssh|远程(?:服务器|主机|机器)|服务器|server).{0,30}"
-    r"(?:连接|执行|运行|登录|查看|列出|检查|重启|命令)|"
-    r"(?:连接|登录|执行|运行).{0,30}"
+    r"(?:连接|执行|运行|登录|查看|列出|检查|重启|命令|访问|操作|使用|控制)|"
+    r"(?:连接|登录|执行|运行|访问|操作|使用|控制).{0,30}"
     r"(?:ssh|远程(?:服务器|主机|机器)|服务器|server)",
+    re.I | re.S,
+)
+_REMOTE_OPERATION_INTENT = re.compile(
+    r"(?:检查|查看|看看|诊断|分析|监控|排查|确认).{0,24}"
+    r"(?:服务器|主机|内存|磁盘|硬盘|处理器|cpu|负载|进程|服务|端口|日志|网络|系统|"
+    r"机器|容量|运行状态|占用).{0,20}(?:情况|状态|占用|使用|正常|空间)?|"
+    r"(?:服务器|主机|内存|磁盘|硬盘|处理器|cpu|负载|进程|服务|端口|日志|网络|系统)"
+    r".{0,16}(?:占用|使用|状态|情况|正常吗|还剩多少|有多少)|"
+    r"\b(?:check|inspect|show|diagnose|review)\b.{0,32}"
+    r"\b(?:memory|disk|cpu|load|process|service|port|logs?|network|"
+    r"system\s+status|uptime)\b",
     re.I | re.S,
 )
 _COMPLEX_MARKER = re.compile(

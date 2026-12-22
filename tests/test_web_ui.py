@@ -90,6 +90,9 @@ def test_web_static_is_available_and_api_requires_token(web):
     status, headers, body = request(web, "GET", "/", token=None)
     assert status == 200
     assert b"NEXUS Agent Console" in body
+    assert b"signed by zyl" in body
+    assert b"ssh-remote-root" not in body
+    assert b"ssh-allowed" not in body
     assert "Content-Security-Policy" in headers
 
     status, _headers, body = request(web, "GET", "/api/state", token=None)
@@ -252,6 +255,41 @@ def test_ssh_credentials_are_encrypted_and_never_returned(web):
     status, _headers, _body = request(
         web, "DELETE", f"/api/ssh/servers/{server['id']}")
     assert status == 200
+
+
+def test_web_connect_can_enable_simple_agent_access(web, monkeypatch):
+    status, _headers, body = request(web, "GET", "/api/ssh/status")
+    if status != 200 or not body.get("available"):
+        pytest.skip("SSH backend unavailable")
+    status, _headers, body = request(web, "POST", "/api/ssh/servers", {
+        "host": "127.0.0.1",
+        "port": 22,
+        "username": "operator",
+        "auth_type": "password",
+        "secret": "secret",
+    })
+    assert status == 200
+    server_id = body["server"]["id"]
+    assert body["server"]["agent_enabled"] is False
+
+    monkeypatch.setattr(
+        web["app"].ssh, "connect",
+        lambda server_id, trust_fingerprint=None: {
+            "server_id": server_id,
+            "connected": True,
+            "host_key_fingerprint": "SHA256:test",
+        },
+    )
+    status, _headers, body = request(
+        web, "POST", f"/api/ssh/servers/{server_id}/connect",
+        {"agent_access": True},
+    )
+    assert status == 200 and body["connected"] is True
+
+    status, _headers, body = request(web, "GET", "/api/ssh/status")
+    saved = next(item for item in body["servers"] if item["id"] == server_id)
+    assert saved["agent_enabled"] is True
+    assert saved["allowed_commands"] == ["*"]
 
 
 def test_dangerous_tool_waits_for_explicit_browser_approval(web):

@@ -375,6 +375,24 @@ class SSHManager:
         return any(s.agent_enabled and s.allowed_commands
                    for s in self._servers.values())
 
+    def connected_agent_servers(self) -> list[dict[str, Any]]:
+        """Public metadata for connected servers the Agent may use."""
+        connected: list[dict[str, Any]] = []
+        with self._lock:
+            sessions = dict(self._sessions)
+            servers = list(self._servers.values())
+        for server in servers:
+            client = sessions.get(server.server_id)
+            if not server.agent_enabled or not server.allowed_commands or client is None:
+                continue
+            transport = client.get_transport()
+            if transport is not None and transport.is_active():
+                connected.append(server.public(True))
+        return connected
+
+    def has_connected_agent_servers(self) -> bool:
+        return bool(self.connected_agent_servers())
+
     def _validated(self, value: dict[str, Any],
                    existing: _Server | None = None) -> _Server:
         host, port, username = _normalise_target(
@@ -628,11 +646,61 @@ class SSHManager:
             raise ConfirmationRequired(command)
         return self._exec(server_id, command, authorized=False, timeout=timeout)
 
-    def agent_exec(self, server_id: str, command: str) -> dict[str, Any]:
-        server = self._server(server_id)
+    def _agent_server(self, selector: str = "") -> _Server:
+        """Resolve the user's or model's server selector to one live session.
+
+        The common case has exactly one connected server. Requiring its opaque
+        id made small models stall even though the desktop already showed a
+        live connection.
+        """
+        selector = (selector or "").strip()
+        with self._lock:
+            servers = list(self._servers.values())
+            sessions = dict(self._sessions)
+
+        if selector:
+            candidates = [
+                server for server in servers
+                if selector in {
+                    server.server_id,
+                    server.name,
+                    server.host,
+                    f"{server.username}@{server.host}",
+                    f"{server.host}:{server.port}",
+                }
+            ]
+            if not candidates:
+                raise KeyError(f"no such SSH server: {selector}")
+            server = candidates[0]
+        else:
+            live = []
+            for server in servers:
+                client = sessions.get(server.server_id)
+                transport = client.get_transport() if client is not None else None
+                if (server.agent_enabled and server.allowed_commands
+                        and transport is not None and transport.is_active()):
+                    live.append(server)
+            if not live:
+                raise SSHConnectionError(
+                    "no connected SSH server with Agent access is available")
+            if len(live) > 1:
+                names = ", ".join(
+                    f"{server.name} ({server.server_id})" for server in live)
+                raise RemotePolicyError(
+                    "multiple SSH servers are connected; specify server_id "
+                    f"from: {names}")
+            server = live[0]
+
         if not server.agent_enabled:
             raise RemotePolicyError(
                 f"agent execution is disabled for SSH server {server.name!r}")
+        # _session also proves that the connection is still active and evicts
+        # a stale session instead of attempting a command on a dead socket.
+        self._session(server.server_id)
+        return server
+
+    def agent_exec(self, server_id: str = "", command: str = "") -> dict[str, Any]:
+        server = self._agent_server(server_id)
         command = (command or "").strip()
         if not command or "\n" in command or len(command) > 1000:
             raise RemotePolicyError(
@@ -641,12 +709,13 @@ class SSHManager:
             raise RemotePolicyError(
                 "agent SSH commands cannot contain shell chaining or "
                 "redirection operators")
-        if not any(command.startswith(prefix)
-                   for prefix in server.allowed_commands):
+        if ("*" not in server.allowed_commands
+                and not any(command.startswith(prefix)
+                            for prefix in server.allowed_commands)):
             raise RemotePolicyError(
                 f"command does not start with any allowed prefix for "
                 f"{server.name!r}")
-        return self._exec(server_id, command, authorized=True)
+        return self._exec(server.server_id, command, authorized=True)
 
     def _exec(self, server_id: str, command: str, *, authorized: bool,
               timeout: float = 30.0) -> dict[str, Any]:

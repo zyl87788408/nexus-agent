@@ -581,6 +581,16 @@ class WebController:
             return (200, {"deleted": True}
                     if deleted else (404, {"error": "server not found"}))
         if method == "POST" and action == "connect":
+            if body.get("agent_access"):
+                # The simplified console has no command-prefix form. Grant
+                # the connected server's Agent capability explicitly here;
+                # individual dangerous tool calls still require approval.
+                self.app.ssh.save_server({
+                    "remote_root": "/",
+                    "agent_enabled": True,
+                    "allowed_commands": ["*"],
+                }, server_id)
+                self.app.refresh_ssh_permissions()
             result = self.app.ssh.connect(
                 server_id,
                 trust_fingerprint=(
@@ -590,9 +600,11 @@ class WebController:
             )
             return 200, result
         if method == "POST" and action == "disconnect":
+            disconnected = self.app.ssh.disconnect(server_id)
+            self.app.refresh_ssh_permissions()
             return 200, {
                 "server_id": server_id,
-                "disconnected": self.app.ssh.disconnect(server_id),
+                "disconnected": disconnected,
             }
         if method == "POST" and action == "exec":
             command = str(body.get("command") or "")

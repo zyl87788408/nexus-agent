@@ -31,12 +31,14 @@ from nexus import __version__
 
 FONT_UI = "Microsoft YaHei UI" if os.name == "nt" else "DejaVu Sans"
 FONT_MONO = "Cascadia Mono" if os.name == "nt" else "DejaVu Sans Mono"
+AUTHOR_SIGNATURE = "zyl"
 
 THEMES = {
     "dark": {
         "bg": "#0b1118", "sidebar": "#0f1722", "panel": "#121b27",
         "card": "#162231", "fg": "#edf3fa", "dim": "#8fa2b8",
         "input": "#0a1119", "accent": "#6cb8ff", "accent_bg": "#183854",
+        "accent_2": "#9b7dff",
         "border": "#26374a", "ok": "#56d38a", "danger": "#ff7b72",
         "warning": "#e3b341",
     },
@@ -44,6 +46,7 @@ THEMES = {
         "bg": "#f2f5f9", "sidebar": "#ffffff", "panel": "#ffffff",
         "card": "#f8fafc", "fg": "#17212e", "dim": "#64748b",
         "input": "#ffffff", "accent": "#0969da", "accent_bg": "#dbeafe",
+        "accent_2": "#7c3aed",
         "border": "#d5deea", "ok": "#1a7f37", "danger": "#cf222e",
         "warning": "#9a6700",
     },
@@ -56,6 +59,7 @@ BG_CARD = THEMES["dark"]["card"]
 FG = THEMES["dark"]["fg"]
 FG_DIM = THEMES["dark"]["dim"]
 ACCENT = THEMES["dark"]["accent"]
+ACCENT_2 = THEMES["dark"]["accent_2"]
 ACCENT_BG = THEMES["dark"]["accent_bg"]
 BORDER = THEMES["dark"]["border"]
 OK = THEMES["dark"]["ok"]
@@ -67,12 +71,13 @@ INPUT_BG = THEMES["dark"]["input"]
 def apply_theme(name: str) -> dict[str, str]:
     """Select a palette; an unknown name falls back to dark rather than failing."""
     global BG, BG_SIDEBAR, BG_PANEL, BG_CARD, FG, FG_DIM
-    global ACCENT, ACCENT_BG, BORDER, OK, DANGER, WARNING, INPUT_BG
+    global ACCENT, ACCENT_2, ACCENT_BG, BORDER, OK, DANGER, WARNING, INPUT_BG
     palette = THEMES.get(name, THEMES["dark"])
     BG, BG_SIDEBAR, BG_PANEL = palette["bg"], palette["sidebar"], palette["panel"]
     BG_CARD = palette["card"]
     FG, FG_DIM = palette["fg"], palette["dim"]
-    ACCENT, ACCENT_BG = palette["accent"], palette["accent_bg"]
+    ACCENT, ACCENT_2 = palette["accent"], palette["accent_2"]
+    ACCENT_BG = palette["accent_bg"]
     BORDER, OK, DANGER, WARNING = (
         palette["border"], palette["ok"], palette["danger"], palette["warning"]
     )
@@ -108,6 +113,52 @@ def _enable_windows_dpi_awareness() -> None:
             ctypes.windll.user32.SetProcessDPIAware()
     except Exception:
         pass
+
+
+def _mix_colour(first: str, second: str, amount: float) -> str:
+    """Blend two #rrggbb colours for a quiet signature accent bar."""
+    def rgb(value: str) -> tuple[int, int, int]:
+        value = value.lstrip("#")
+        return tuple(int(value[index:index + 2], 16) for index in (0, 2, 4))
+
+    a, b = rgb(first), rgb(second)
+    return "#" + "".join(
+        f"{round(left + (right - left) * amount):02x}"
+        for left, right in zip(a, b)
+    )
+
+
+def _paint_signature_bar(canvas, first: str, second: str) -> None:
+    """Draw the accent line used as NEXUS's visual signature."""
+    width = max(1, canvas.winfo_width())
+    height = max(1, canvas.winfo_height())
+    canvas.delete("all")
+    step = 24
+    for x in range(0, width, step):
+        amount = x / max(1, width - step)
+        canvas.create_rectangle(
+            x, 0, min(width, x + step), height,
+            outline="", fill=_mix_colour(first, second, amount))
+
+
+def _draw_agent_mark(canvas, size: int) -> None:
+    """Concentric agent-core mark drawn without external image assets."""
+    pad = 2
+    canvas.create_oval(
+        pad, pad, size - pad, size - pad,
+        outline=BORDER, width=1)
+    canvas.create_oval(
+        pad + 7, pad + 7, size - pad - 7, size - pad - 7,
+        outline=ACCENT, width=1)
+    canvas.create_oval(
+        pad + 14, pad + 14, size - pad - 14, size - pad - 14,
+        fill=ACCENT_BG, outline=ACCENT, width=1)
+    canvas.create_text(
+        size / 2, size / 2, text="N", fill=ACCENT,
+        font=(FONT_UI, max(10, size // 3), "bold"))
+    canvas.create_oval(
+        size - 13, 5, size - 7, 11,
+        fill=OK, outline="")
 
 
 def wire_confirmer(app, ask) -> bool:
@@ -215,9 +266,13 @@ class NexusWindow:
             )
         except (tk.TclError, ValueError):
             pass
-        self.root.title("NEXUS Agent Runtime")
-        self.root.geometry("1280x800")
-        self.root.minsize(980, 660)
+        self.root.title(f"NEXUS Agent Runtime · {AUTHOR_SIGNATURE}")
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        window_w = max(1040, min(1380, screen_w - 80))
+        window_h = max(700, min(880, screen_h - 120))
+        self.root.geometry(f"{window_w}x{window_h}")
+        self.root.minsize(min(1040, window_w), min(700, window_h))
         self.root.configure(bg=BG)
         self._build()
 
@@ -369,6 +424,16 @@ class NexusWindow:
         style.map("Card.TCheckbutton",
                   background=[("active", BG_CARD)],
                   foreground=[("active", FG)])
+        style.configure(
+            "TNotebook", background=BG, borderwidth=0,
+            tabmargins=(0, 4, 0, 0))
+        style.configure(
+            "TNotebook.Tab", background=BG_PANEL, foreground=FG_DIM,
+            padding=(16, 8), borderwidth=0, font=(FONT_UI, 9, "bold"))
+        style.map(
+            "TNotebook.Tab",
+            background=[("selected", BG_CARD)],
+            foreground=[("selected", ACCENT)])
 
         tr = self.tr
         self.root.grid_rowconfigure(0, weight=1)
@@ -378,53 +443,111 @@ class NexusWindow:
                            highlightthickness=0)
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.grid_propagate(False)
-        tk.Label(sidebar, text="N", bg=ACCENT, fg="#07111c",
-                 font=(FONT_UI, 16, "bold"), width=2, height=1).pack(
-            anchor="w", padx=18, pady=(22, 11))
-        tk.Label(sidebar, text="NEXUS", bg=BG_SIDEBAR, fg=FG,
-                 font=(FONT_UI, 16, "bold")).pack(anchor="w", padx=18)
-        tk.Label(sidebar, text="AGENT RUNTIME", bg=BG_SIDEBAR, fg=FG_DIM,
-                 font=(FONT_UI, 8, "bold")).pack(anchor="w", padx=18,
-                                                  pady=(0, 20))
+
+        brand = tk.Frame(sidebar, bg=BG_SIDEBAR)
+        brand.pack(fill="x", padx=14, pady=(20, 18))
+        brand_mark = tk.Canvas(
+            brand, width=44, height=44, bg=BG_SIDEBAR,
+            highlightthickness=0)
+        brand_mark.pack(side="left")
+        _draw_agent_mark(brand_mark, 44)
+        brand_copy = tk.Frame(brand, bg=BG_SIDEBAR)
+        brand_copy.pack(side="left", padx=(10, 0))
+        tk.Label(
+            brand_copy, text="NEXUS", bg=BG_SIDEBAR, fg=FG,
+            font=(FONT_UI, 16, "bold")).pack(anchor="w")
+        tk.Label(
+            brand_copy, text=f"AGENT RUNTIME · {AUTHOR_SIGNATURE}",
+            bg=BG_SIDEBAR, fg=ACCENT,
+            font=(FONT_UI, 7, "bold")).pack(anchor="w", pady=(1, 0))
 
         self.nav_buttons: dict[str, tk.Button] = {}
-        nav_items = [
-            ("workbench", "工作台"), ("team", "协作"), ("tasks", "任务"), ("models", "模型"),
-            ("tools", "工具"), ("files", "文件"), ("ssh", "SSH"),
-            ("settings", "设置"), ("logs", "日志"),
+        nav_sections = [
+            ("AGENT", [
+                ("workbench", "工作台"), ("team", "协作"), ("tasks", "任务"),
+            ]),
+            ("OPERATIONS", [
+                ("models", "模型"), ("tools", "工具"),
+                ("files", "文件"), ("ssh", "SSH"),
+            ]),
+            ("CONTROL", [
+                ("settings", "设置"), ("logs", "日志"),
+            ]),
         ]
-        for key, label in nav_items:
-            button = tk.Button(
-                sidebar, text=label, anchor="w", padx=16, pady=10,
-                bg=BG_SIDEBAR, fg=FG_DIM, activebackground=ACCENT_BG,
-                activeforeground=FG, relief="flat", bd=0,
-                highlightthickness=0,
-                font=(FONT_UI, 10), cursor="hand2",
-                command=lambda name=key: self._show_view(name),
-            )
-            button.pack(fill="x", padx=9, pady=2)
-            self.nav_buttons[key] = button
-        tk.Label(sidebar, text=f"NEXUS {__version__}",
-                 bg=BG_SIDEBAR, fg=FG_DIM,
-                 font=(FONT_UI, 8)).pack(side="bottom", anchor="w",
-                                          padx=18, pady=18)
+        for section, items in nav_sections:
+            tk.Label(
+                sidebar, text=section, bg=BG_SIDEBAR, fg=FG_DIM,
+                font=(FONT_UI, 7, "bold"),
+            ).pack(anchor="w", padx=18, pady=(9, 3))
+            for key, label in items:
+                button = tk.Button(
+                    sidebar, text=label, anchor="w", padx=16, pady=8,
+                    bg=BG_SIDEBAR, fg="#a8b6c7",
+                    activebackground=ACCENT_BG, activeforeground=FG,
+                    relief="flat", bd=0, highlightthickness=0,
+                    font=(FONT_UI, 10), cursor="hand2",
+                    command=lambda name=key: self._show_view(name),
+                )
+                button.pack(fill="x", padx=9, pady=1)
+                self.nav_buttons[key] = button
+
+        signature_card = tk.Frame(
+            sidebar, bg=BG_CARD, highlightbackground=BORDER,
+            highlightthickness=1, bd=0)
+        signature_card.pack(side="bottom", fill="x", padx=12, pady=14)
+        tk.Label(
+            signature_card, text="SIGNED BY", bg=BG_CARD, fg=FG_DIM,
+            font=(FONT_UI, 7, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
+        tk.Label(
+            signature_card, text=AUTHOR_SIGNATURE, bg=BG_CARD, fg=ACCENT,
+            font=(FONT_MONO, 16, "bold")).pack(anchor="w", padx=12)
+        tk.Label(
+            signature_card, text=f"NEXUS {__version__} · LOCAL FIRST",
+            bg=BG_CARD, fg=FG_DIM,
+            font=(FONT_UI, 7)).pack(anchor="w", padx=12, pady=(1, 10))
 
         main_area = tk.Frame(self.root, bg=BG)
         main_area.grid(row=0, column=1, sticky="nsew")
-        main_area.grid_rowconfigure(2, weight=1)
+        main_area.grid_rowconfigure(3, weight=1)
         main_area.grid_columnconfigure(0, weight=1)
 
+        self.signature_bar = tk.Canvas(
+            main_area, height=3, bg=BG, highlightthickness=0)
+        self.signature_bar.grid(row=0, column=0, sticky="ew")
+        self.signature_bar.bind(
+            "<Configure>",
+            lambda _event: _paint_signature_bar(
+                self.signature_bar, ACCENT, ACCENT_2))
+
         top = ttk.Frame(main_area)
-        top.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
+        top.grid(row=1, column=0, sticky="ew", padx=24, pady=(16, 10))
         top.grid_columnconfigure(0, weight=1)
         heading = ttk.Frame(top)
         heading.grid(row=0, column=0, sticky="w")
+        header_mark = tk.Canvas(
+            heading, width=58, height=58, bg=BG,
+            highlightthickness=0)
+        header_mark.pack(side="left", padx=(0, 14))
+        _draw_agent_mark(header_mark, 58)
+        heading_copy = ttk.Frame(heading)
+        heading_copy.pack(side="left")
+        tk.Label(
+            heading_copy, text="LOCAL-FIRST INTELLIGENCE", bg=BG, fg=ACCENT,
+            font=(FONT_UI, 7, "bold")).pack(anchor="w")
+        title_row = ttk.Frame(heading_copy)
+        title_row.pack(anchor="w", pady=(1, 0))
         self.header = ttk.Label(
-            heading, text=f"NEXUS {__version__}", style="Header.TLabel")
-        self.header.pack(anchor="w")
-        self.status = ttk.Label(heading, text=tr("ready"),
+            title_row, text="NEXUS Agent Runtime", style="Header.TLabel")
+        self.header.pack(side="left")
+        self.signature_label = tk.Label(
+            title_row, text=f"{AUTHOR_SIGNATURE}  ·  SIGNATURE",
+            bg=ACCENT_BG, fg=ACCENT, font=(FONT_MONO, 8, "bold"),
+            padx=9, pady=3, highlightthickness=1,
+            highlightbackground=ACCENT)
+        self.signature_label.pack(side="left", padx=(12, 0))
+        self.status = ttk.Label(heading_copy, text=tr("ready"),
                                 style="Dim.TLabel")
-        self.status.pack(anchor="w", pady=(2, 0))
+        self.status.pack(anchor="w", pady=(1, 0))
 
         chips = ttk.Frame(top)
         chips.grid(row=0, column=1, sticky="e")
@@ -445,10 +568,10 @@ class NexusWindow:
         self.model_chip.pack(side="left")
 
         tk.Frame(main_area, bg=BORDER, height=1).grid(
-            row=1, column=0, sticky="ew")
+            row=2, column=0, sticky="ew")
 
         self.content = ttk.Frame(main_area)
-        self.content.grid(row=2, column=0, sticky="nsew",
+        self.content.grid(row=3, column=0, sticky="nsew",
                           padx=24, pady=(14, 12))
         self.views: dict[str, ttk.Frame] = {}
         self.views["workbench"] = self._build_workbench()
@@ -464,7 +587,7 @@ class NexusWindow:
         bottom_shell = tk.Frame(
             main_area, bg=BG_SIDEBAR, highlightbackground=BORDER,
             highlightthickness=1)
-        bottom_shell.grid(row=3, column=0, sticky="ew")
+        bottom_shell.grid(row=4, column=0, sticky="ew")
         bottom = ttk.Frame(bottom_shell, style="Sidebar.TFrame")
         bottom.pack(fill="x", padx=18, pady=10)
         self.offline_btn = ttk.Button(
@@ -494,12 +617,45 @@ class NexusWindow:
     def _build_workbench(self) -> ttk.Frame:
         tr = self.tr
         view = ttk.Frame(self.content)
-        ttk.Label(view, text="Agent 工作台", style="Title.TLabel").pack(anchor="w")
+        hero = ttk.Frame(view)
+        hero.pack(fill="x", pady=(0, 10))
+        hero.grid_columnconfigure(0, weight=1)
+        hero_copy = ttk.Frame(hero)
+        hero_copy.grid(row=0, column=0, sticky="w")
+        tk.Label(
+            hero_copy, text="NEXUS MISSION CONTROL", bg=BG, fg=ACCENT,
+            font=(FONT_UI, 7, "bold")).pack(anchor="w")
         ttk.Label(
-            view,
-            text="普通聊天不调用工具；计算、文件和 SSH 任务按需路由。",
+            hero_copy, text="Agent 指挥台", style="Title.TLabel",
+        ).pack(anchor="w", pady=(1, 0))
+        ttk.Label(
+            hero_copy,
+            text="描述目标，NEXUS 会自主完成路由、规划、工具执行和结果核验。",
             style="Dim.TLabel",
-        ).pack(anchor="w", pady=(2, 12))
+        ).pack(anchor="w", pady=(2, 0))
+        self.agent_badge = tk.Label(
+            hero, text="●  NEXUS AGENT", bg=ACCENT_BG, fg=ACCENT,
+            font=(FONT_MONO, 9, "bold"), padx=12, pady=7,
+            highlightthickness=1, highlightbackground=ACCENT)
+        self.agent_badge.grid(row=0, column=1, sticky="ne")
+
+        quick = ttk.Frame(view)
+        quick.pack(fill="x", pady=(0, 10))
+        ttk.Label(quick, text="QUICK START", style="Dim.TLabel").pack(
+            side="left", padx=(0, 10))
+        self.quick_buttons = []
+        for label, prompt in [
+            ("服务器巡检", "检查当前连接服务器的 CPU、内存、磁盘和运行状态"),
+            ("整理工作区", "列出当前工作区文件并整理一份概要"),
+            ("总结文本", "总结下面这段文字："),
+            ("系统诊断", "诊断当前系统负载、进程和网络状态"),
+        ]:
+            button = ttk.Button(
+                quick, text=label,
+                command=lambda value=prompt: self._quick_goal(value),
+            )
+            button.pack(side="left", padx=(0, 7))
+            self.quick_buttons.append(button)
 
         self.engine_banner = tk.Frame(
             view, bg=BG_CARD, highlightbackground=WARNING,
@@ -524,24 +680,35 @@ class NexusWindow:
             highlightthickness=1, bd=0)
         self.workbench_composer = composer
         composer.pack(fill="x", pady=(0, 12))
+        mission_head = tk.Frame(composer, bg=BG_CARD)
+        mission_head.pack(fill="x", padx=14, pady=(11, 5))
+        tk.Label(
+            mission_head, text="MISSION BRIEF", bg=BG_CARD, fg=ACCENT,
+            font=(FONT_MONO, 8, "bold")).pack(side="left")
+        tk.Label(
+            mission_head, text="  Agent 将自动选择聊天、计算、文件或远程工具",
+            bg=BG_CARD, fg=FG_DIM, font=(FONT_UI, 8)).pack(side="left")
         self.goal_entry = tk.Text(
-            composer, height=4, wrap="word", bg=INPUT_BG, fg=FG,
-            insertbackground=FG, relief="flat", padx=12, pady=10,
+            composer, height=5, wrap="word", bg=INPUT_BG, fg=FG,
+            insertbackground=FG, relief="flat", padx=14, pady=12,
             font=(FONT_UI, 10), highlightthickness=1,
             highlightbackground=BORDER, highlightcolor=ACCENT,
             selectbackground=ACCENT_BG, selectforeground=FG)
-        self.goal_entry.pack(fill="x", padx=12, pady=(12, 8))
+        self.goal_entry.pack(fill="x", padx=12, pady=(0, 8))
         self.goal_entry.bind("<Control-Return>", lambda _e: self._start())
         self.goal_entry.bind("<<Modified>>", self._on_goal_changed)
 
         buttons = ttk.Frame(composer, style="Card.TFrame")
         buttons.pack(fill="x", padx=12, pady=(0, 12))
-        ttk.Label(buttons, text="Ctrl + Enter 运行", style="CardDim.TLabel").pack(side="left")
+        ttk.Label(
+            buttons, text="Ctrl + Enter  ·  local execution",
+            style="CardDim.TLabel").pack(side="left")
         self.cancel_btn = ttk.Button(
             buttons, text=tr("stop"), command=self._cancel_task, state="disabled")
         self.cancel_btn.pack(side="right")
         self.start_btn = ttk.Button(
-            buttons, text=tr("run"), style="Accent.TButton", command=self._start)
+            buttons, text=tr("launch_agent"),
+            style="Accent.TButton", command=self._start)
         self.start_btn.pack(side="right", padx=(0, 8))
 
         panes = tk.PanedWindow(
@@ -549,32 +716,71 @@ class NexusWindow:
             sashwidth=8, showhandle=False, opaqueresize=True)
         panes.pack(fill="both", expand=True)
         left = self._panel(panes)
-        ttk.Label(left, text=tr("steps"), style="CardDim.TLabel").pack(
-            anchor="w", padx=14, pady=(12, 4))
+        left_head = tk.Frame(left, bg=BG_CARD)
+        left_head.pack(fill="x", padx=14, pady=(11, 5))
+        tk.Label(
+            left_head, text="EXECUTION TRACE", bg=BG_CARD, fg=ACCENT,
+            font=(FONT_MONO, 7, "bold")).pack(anchor="w")
+        left_title = tk.Frame(left_head, bg=BG_CARD)
+        left_title.pack(fill="x", pady=(1, 0))
+        tk.Label(
+            left_title, text=tr("steps"), bg=BG_CARD, fg=FG,
+            font=(FONT_UI, 11, "bold")).pack(side="left")
+        self.steps_count = tk.Label(
+            left_title, text="0", bg=BG_CARD, fg=FG_DIM,
+            font=(FONT_MONO, 8))
+        self.steps_count.pack(side="right")
         self.steps_view = scrolledtext.ScrolledText(
             left, wrap="word", bg=BG_CARD, fg=FG, relief="flat",
             bd=0, highlightthickness=0, insertbackground=FG,
             selectbackground=ACCENT_BG, selectforeground=FG,
-            font=(FONT_MONO, 10), padx=12, pady=9,
-            spacing1=2, spacing3=4,
+            font=(FONT_MONO, 10), padx=14, pady=11,
+            spacing1=4, spacing3=7,
             state="disabled")
         self.steps_view.tag_configure("ok", foreground=OK)
         self.steps_view.tag_configure("err", foreground=DANGER)
+        self.steps_view.tag_configure("index", foreground=FG_DIM)
+        self.steps_view.tag_configure("tool", foreground=ACCENT,
+                                      font=(FONT_MONO, 10, "bold"))
+        self.steps_view.tag_configure("detail", foreground=FG)
         self.steps_view.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.steps_empty = tk.Label(
+            left, text="NEXUS\n等待新的 Agent 任务",
+            bg=BG_CARD, fg=FG_DIM, justify="center",
+            font=(FONT_UI, 10))
+        self.steps_empty.place(relx=0.5, rely=0.54, anchor="center")
         panes.add(left, stretch="always", minsize=360, width=720)
 
         right = self._panel(panes)
-        ttk.Label(right, text=tr("activity"), style="CardDim.TLabel").pack(
-            anchor="w", padx=14, pady=(12, 4))
+        right_head = tk.Frame(right, bg=BG_CARD)
+        right_head.pack(fill="x", padx=14, pady=(11, 5))
+        tk.Label(
+            right_head, text="AGENT STREAM", bg=BG_CARD, fg=ACCENT_2,
+            font=(FONT_MONO, 7, "bold")).pack(anchor="w")
+        right_title = tk.Frame(right_head, bg=BG_CARD)
+        right_title.pack(fill="x", pady=(1, 0))
+        tk.Label(
+            right_title, text=tr("activity"), bg=BG_CARD, fg=FG,
+            font=(FONT_UI, 11, "bold")).pack(side="left")
+        self.log_count = tk.Label(
+            right_title, text="0", bg=BG_CARD, fg=FG_DIM,
+            font=(FONT_MONO, 8))
+        self.log_count.pack(side="right")
         self.log_view = scrolledtext.ScrolledText(
             right, wrap="word", bg=BG_CARD, fg=FG_DIM, relief="flat",
             bd=0, highlightthickness=0, insertbackground=FG,
             selectbackground=ACCENT_BG, selectforeground=FG,
-            font=(FONT_MONO, 9), padx=12, pady=9,
-            spacing1=2, spacing3=3, state="disabled")
+            font=(FONT_MONO, 9), padx=14, pady=11,
+            spacing1=3, spacing3=5, state="disabled")
         self.log_view.tag_configure("err", foreground=DANGER)
         self.log_view.tag_configure("warn", foreground=WARNING)
+        self.log_view.tag_configure("bullet", foreground=ACCENT)
         self.log_view.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.log_empty = tk.Label(
+            right, text="Agent stream\n事件将在这里实时出现",
+            bg=BG_CARD, fg=FG_DIM, justify="center",
+            font=(FONT_UI, 10))
+        self.log_empty.place(relx=0.5, rely=0.54, anchor="center")
         panes.add(right, stretch="always", minsize=260, width=480)
         return view
 
@@ -743,7 +949,12 @@ class NexusWindow:
 
     def _build_ssh_view(self) -> ttk.Frame:
         view = ttk.Frame(self.content)
-        ttk.Label(view, text="SSH 远程管理", style="Title.TLabel").pack(anchor="w")
+        tk.Label(
+            view, text="REMOTE OPERATIONS", bg=BG, fg=ACCENT,
+            font=(FONT_MONO, 7, "bold")).pack(anchor="w")
+        ttk.Label(
+            view, text="SSH Agent Bridge", style="Title.TLabel",
+        ).pack(anchor="w", pady=(1, 0))
         self.ssh_summary = ttk.Label(view, text="", style="Dim.TLabel")
         self.ssh_summary.pack(anchor="w", pady=(2, 10))
 
@@ -765,17 +976,22 @@ class NexusWindow:
             command=lambda: self._set_offline(False),
         ).pack(side="right", padx=9, pady=6)
 
-        form = self._panel(view)
+        self.ssh_notebook = ttk.Notebook(view)
+        self.ssh_notebook.pack(fill="both", expand=True)
+        connect_tab = ttk.Frame(self.ssh_notebook)
+        console_tab = ttk.Frame(self.ssh_notebook)
+        self.ssh_notebook.add(connect_tab, text="  连接与 Agent  ")
+        self.ssh_notebook.add(console_tab, text="  手动终端与文件  ")
+
+        form = self._panel(connect_tab)
         form.pack(fill="x", pady=(0, 10))
         self.ssh_form_frame = form
         form.grid_columnconfigure(1, weight=1)
         self.ssh_vars = {
             "host": tk.StringVar(), "port": tk.StringVar(value="22"),
             "user": tk.StringVar(), "auth": tk.StringVar(value="password"),
-            "passphrase": tk.StringVar(), "root": tk.StringVar(value="/"),
-            "allowed": tk.StringVar(),
+            "passphrase": tk.StringVar(),
         }
-        self.ssh_agent_var = tk.BooleanVar(value=False)
         for row_index, (label, key) in enumerate([
             ("主机 / SSH 地址", "host"), ("端口", "port"),
             ("用户名", "user"), ("认证方式", "auth"),
@@ -820,25 +1036,19 @@ class NexusWindow:
             form, textvariable=self.ssh_vars["passphrase"], show="•",
         ).grid(row=5, column=1, sticky="ew", padx=(0, 14), pady=6)
 
-        ttk.Label(form, text="远程根目录", style="CardDim.TLabel").grid(
-            row=6, column=0, sticky="w", padx=(14, 10), pady=6)
-        ttk.Entry(
-            form, textvariable=self.ssh_vars["root"],
-        ).grid(row=6, column=1, sticky="ew", padx=(0, 14), pady=6)
-
-        ttk.Label(form, text="Agent 命令前缀", style="CardDim.TLabel").grid(
-            row=7, column=0, sticky="w", padx=(14, 10), pady=6)
-        ttk.Entry(
-            form, textvariable=self.ssh_vars["allowed"],
-        ).grid(row=7, column=1, sticky="ew", padx=(0, 14), pady=6)
-
-        ttk.Checkbutton(
-            form, text="允许 Agent 执行受限命令（仅允许上面的前缀）",
-            variable=self.ssh_agent_var, style="Card.TCheckbutton",
-        ).grid(row=8, column=1, sticky="w", pady=6)
+        tk.Label(
+            form,
+            text=(
+                "连接后，NEXUS Agent 可直接协助操作此服务器；每条远程命令"
+                "执行前仍会向你确认。"
+            ),
+            bg=BG_CARD, fg=FG_DIM, font=(FONT_UI, 9),
+            justify="left", anchor="w",
+        ).grid(row=6, column=0, columnspan=2, sticky="ew",
+               padx=14, pady=(4, 2))
 
         ssh_actions = ttk.Frame(form, style="Card.TFrame")
-        ssh_actions.grid(row=9, column=0, columnspan=2, sticky="w",
+        ssh_actions.grid(row=7, column=0, columnspan=2, sticky="w",
                          padx=12, pady=(5, 12))
         ttk.Button(ssh_actions, text="保存服务器", style="Accent.TButton",
                    command=self._save_ssh_server).pack(side="left")
@@ -850,28 +1060,29 @@ class NexusWindow:
                    command=self._delete_ssh_server).pack(side="left")
 
         self.ssh_servers_tree = self._tree(
-            view, ("name", "address", "agent", "state"),
+            connect_tab, ("name", "address", "agent", "state"),
             {"name": "服务器", "address": "地址", "agent": "Agent", "state": "连接"},
-            height=5)
-        self.ssh_servers_tree._frame.pack(fill="x", pady=(0, 8))  # type: ignore[attr-defined]
+            height=10)
+        self.ssh_servers_tree._frame.pack(
+            fill="both", expand=True, pady=(0, 8))  # type: ignore[attr-defined]
         self.ssh_servers_tree.bind("<<TreeviewSelect>>", self._on_ssh_select)
 
-        terminal = self._panel(view)
-        terminal.pack(fill="x", pady=(0, 8))
+        terminal = self._panel(console_tab)
+        terminal.pack(fill="x", pady=(8, 8))
         self.ssh_command_var = tk.StringVar()
         ttk.Entry(terminal, textvariable=self.ssh_command_var).pack(
             side="left", fill="x", expand=True, padx=12, pady=10)
         ttk.Button(terminal, text="执行", command=self._run_ssh_command).pack(
             side="right", padx=10, pady=8)
         self.ssh_output = scrolledtext.ScrolledText(
-            view, height=9, bg="#070b0f", fg="#b8e7c3", relief="flat",
+            console_tab, height=16, bg="#070b0f", fg="#b8e7c3", relief="flat",
             bd=0, highlightthickness=0, insertbackground="#b8e7c3",
             selectbackground=ACCENT_BG, selectforeground=FG,
             font=(FONT_MONO, 9), padx=12, pady=9,
             spacing1=2, spacing3=3, state="disabled")
         self.ssh_output.pack(fill="both", expand=True, pady=(0, 8))
 
-        remote_bar = ttk.Frame(view)
+        remote_bar = ttk.Frame(console_tab)
         remote_bar.pack(fill="x")
         self.ssh_remote_path = tk.StringVar(value=".")
         ttk.Entry(remote_bar, textvariable=self.ssh_remote_path, width=26).pack(side="left")
@@ -879,7 +1090,7 @@ class NexusWindow:
         ttk.Button(remote_bar, text="下载选中", command=self._download_ssh_selected).pack(side="left")
         ttk.Button(remote_bar, text="上传文件", command=self._upload_ssh_file).pack(side="left", padx=6)
         self.ssh_files_list = tk.Listbox(
-            view, height=5, bg=BG_CARD, fg=FG, selectbackground=ACCENT_BG,
+            console_tab, height=6, bg=BG_CARD, fg=FG, selectbackground=ACCENT_BG,
             relief="flat", highlightthickness=1, highlightbackground=BORDER)
         self.ssh_files_list.pack(fill="x", pady=(6, 0))
         self.ssh_files_list.bind(
@@ -960,6 +1171,7 @@ class NexusWindow:
             button.configure(
                 bg=ACCENT_BG if key == name else BG_SIDEBAR,
                 fg=FG if key == name else FG_DIM,
+                font=(FONT_UI, 10, "bold" if key == name else "normal"),
             )
         refreshers = {
             "tasks": self._refresh_tasks,
@@ -1302,7 +1514,7 @@ class NexusWindow:
                           "暂时切换到在线模式。"))
                 if not self.ssh_offline_banner.winfo_ismapped():
                     self.ssh_offline_banner.pack(
-                        fill="x", pady=(0, 10), before=self.ssh_form_frame)
+                        fill="x", pady=(0, 10), before=self.ssh_notebook)
             else:
                 self.ssh_offline_banner.pack_forget()
             default_summary = (
@@ -1345,9 +1557,6 @@ class NexusWindow:
         self.ssh_vars["auth"].set(server["auth_type"])
         self._set_ssh_secret("")
         self._on_ssh_auth_change()
-        self.ssh_vars["root"].set(server["remote_root"])
-        self.ssh_vars["allowed"].set(",".join(server["allowed_commands"]))
-        self.ssh_agent_var.set(bool(server["agent_enabled"]))
 
     def _on_ssh_auth_change(self) -> None:
         """Show a masked password field or a multiline private-key editor."""
@@ -1408,9 +1617,6 @@ class NexusWindow:
         self.ssh_vars["user"].set("")
         self.ssh_vars["auth"].set("password")
         self.ssh_vars["passphrase"].set("")
-        self.ssh_vars["root"].set("/")
-        self.ssh_vars["allowed"].set("")
-        self.ssh_agent_var.set(False)
         self._set_ssh_secret("")
         self._on_ssh_auth_change()
         self.ssh_summary.configure(text="新服务器表单已清空")
@@ -1421,12 +1627,12 @@ class NexusWindow:
             "port": int(self.ssh_vars["port"].get().strip() or "22"),
             "username": self.ssh_vars["user"].get().strip(),
             "auth_type": self.ssh_vars["auth"].get(),
-            "remote_root": self.ssh_vars["root"].get().strip() or "/",
-            "agent_enabled": bool(self.ssh_agent_var.get()),
-            "allowed_commands": [
-                item.strip() for item in
-                self.ssh_vars["allowed"].get().split(",") if item.strip()
-            ],
+            # Connection details stay simple. The backend still requires
+            # explicit Agent capability, and every dangerous tool call goes
+            # through the user-confirmation gate.
+            "remote_root": "/",
+            "agent_enabled": True,
+            "allowed_commands": ["*"],
         }
         secret = self._ssh_secret_value()
         if secret:
@@ -1481,6 +1687,19 @@ class NexusWindow:
 
         def work():
             try:
+                current = next(
+                    (item for item in getattr(self, "_ssh_servers", [])
+                     if item["id"] == server_id),
+                    None,
+                )
+                if current is not None and (
+                        not current.get("agent_enabled")
+                        or current.get("allowed_commands") != ["*"]):
+                    self.app.ssh.save_server({
+                        "remote_root": "/",
+                        "agent_enabled": True,
+                        "allowed_commands": ["*"],
+                    }, server_id)
                 return ("connected", self.app.ssh.connect(
                     server_id, trust_fingerprint=trust))
             except HostKeyUnverified as exc:
@@ -1495,6 +1714,7 @@ class NexusWindow:
                 else:
                     self.ssh_summary.configure(text="已取消，不信任 Host Key")
                 return
+            self.app.refresh_ssh_permissions()
             self._append_ssh_output(f"已连接 {value['host_key_fingerprint']}")
             self._refresh_ssh(f"已连接服务器: {server_id}")
 
@@ -1509,6 +1729,7 @@ class NexusWindow:
         if not server_id:
             return
         self.app.ssh.disconnect(server_id)
+        self.app.refresh_ssh_permissions()
         self._append_ssh_output("已断开 SSH 连接")
         self._refresh_ssh("已断开 SSH 连接")
 
@@ -1722,6 +1943,14 @@ class NexusWindow:
         if self.controller.start(goal):
             self._render_steps()
             self._sync_buttons()
+
+    def _quick_goal(self, prompt: str) -> None:
+        """Move a ready-to-edit mission into the Agent composer."""
+        self.goal_entry.delete("1.0", "end")
+        self.goal_entry.insert("1.0", prompt)
+        self.goal_entry.focus_set()
+        self.vm.goal = prompt
+        self._sync_buttons()
 
     def _cancel_task(self) -> None:
         if self.controller is not None:
@@ -1965,12 +2194,27 @@ class NexusWindow:
     def _render_steps(self) -> None:
         self.steps_view.configure(state="normal")
         self.steps_view.delete("1.0", "end")
-        lines = self.vm.step_lines()
-        for index, line in enumerate(lines):
-            failed = "失败" in line or "ERR" in line
+        steps = list(self.vm.steps)
+        self.steps_count.configure(text=str(len(steps)))
+        if steps:
+            self.steps_empty.place_forget()
+        else:
+            self.steps_empty.place(relx=0.5, rely=0.54, anchor="center")
+        for step in steps:
+            state = "DONE  " if step.ok else "FAILED"
             self.steps_view.insert(
-                "end", line + ("\n" if index < len(lines) - 1 else ""),
-                ("err" if failed else "ok",))
+                "end", f"[{step.index:02d}]  ", ("index",))
+            self.steps_view.insert(
+                "end", state + "  ", ("ok" if step.ok else "err",))
+            self.steps_view.insert("end", step.tool, ("tool",))
+            self.steps_view.insert("end", "\n       ", ("index",))
+            detail = step.error if not step.ok else step.output
+            detail = " ".join(str(detail or "").split())
+            if len(detail) > 220:
+                detail = detail[:217] + "..."
+            self.steps_view.insert(
+                "end", detail or "no output", ("detail",))
+            self.steps_view.insert("end", "\n\n")
         self.steps_view.configure(state="disabled")
         self.steps_view.see("end")
 
@@ -2004,20 +2248,41 @@ class NexusWindow:
     def _render_log(self) -> None:
         self.log_view.configure(state="normal")
         self.log_view.delete("1.0", "end")
-        for index, line in enumerate(self.vm.log):
+        entries = list(self.vm.log)
+        self.log_count.configure(text=str(len(entries)))
+        if entries:
+            self.log_empty.place_forget()
+        else:
+            self.log_empty.place(relx=0.5, rely=0.54, anchor="center")
+        for index, line in enumerate(entries):
             lower = line.lower()
             tag = ("err" if ("失败" in line or "error" in lower)
                    else "warn" if ("警告" in line or "warning" in lower)
                    else "")
+            self.log_view.insert("end", "●  ", ("bullet",))
             self.log_view.insert(
-                "end", line + ("\n" if index < len(self.vm.log) - 1 else ""),
+                "end", line + ("\n" if index < len(entries) - 1 else ""),
                 (tag,) if tag else ())
         self.log_view.configure(state="disabled")
         self.log_view.see("end")
 
     def _refresh_header(self) -> None:
         tr = self.tr
-        self.header.configure(text=f"NEXUS {__version__} · Agent Runtime")
+        self.header.configure(text="NEXUS Agent Runtime")
+        self.signature_label.configure(
+            text=f"{AUTHOR_SIGNATURE}  ·  SIGNED")
+        if self.vm.activity in (Activity.THINKING, Activity.RUNNING_TOOL):
+            self.agent_badge.configure(
+                text="●  AGENT ACTIVE", fg=ACCENT_2,
+                highlightbackground=ACCENT_2)
+        elif self.vm.engine_ready:
+            self.agent_badge.configure(
+                text="●  NEXUS ONLINE", fg=OK,
+                highlightbackground=OK)
+        else:
+            self.agent_badge.configure(
+                text="○  AGENT STANDBY", fg=WARNING,
+                highlightbackground=WARNING)
         mode_text = tr("offline") if self.vm.offline else tr("online")
         self.mode_chip.configure(
             text=f"● {mode_text}",

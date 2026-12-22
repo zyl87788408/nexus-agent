@@ -187,3 +187,18 @@ def test_ssh_request_routes_to_the_agent_only_with_the_ssh_tool():
     # Without the optional SSH backend no SSH tool is advertised, so a
     # question containing the word "SSH" stays ordinary conversation.
     assert route_goal("SSH 连接远程服务器并执行 uptime", []).mode == MODE_CHAT
+
+    assert route_goal(
+        "你现在可以访问服务器吗", tools).mode == MODE_AGENT
+
+
+def test_connected_ssh_routes_operational_questions_without_keyword_hacks():
+    tools = ["ssh_exec", "calculate", "finish"]
+    connected = TaskRouter(ssh_connected=lambda: True)
+    route = connected.route("帮我看看磁盘和内存占用", tools)
+    assert route.mode == MODE_AGENT
+    assert "ssh_exec" in route.tools
+    assert route.use_planner is False
+
+    disconnected = TaskRouter(ssh_connected=lambda: False)
+    assert disconnected.route("帮我看看磁盘和内存占用", tools).mode == MODE_CHAT
