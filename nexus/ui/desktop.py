@@ -9,6 +9,7 @@ updates back through a queue, because a tkinter callback that blocks for the
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 import time
@@ -28,19 +29,22 @@ from nexus.ui.controller import TaskController
 from nexus.ui.viewmodel import Activity, ViewModel
 from nexus import __version__
 
+FONT_UI = "Microsoft YaHei UI" if os.name == "nt" else "DejaVu Sans"
+FONT_MONO = "Cascadia Mono" if os.name == "nt" else "DejaVu Sans Mono"
+
 THEMES = {
     "dark": {
-        "bg": "#0d1117", "sidebar": "#111821", "panel": "#161d27",
-        "card": "#1b2430", "fg": "#e6edf3", "dim": "#8b9aab",
-        "input": "#0a1016", "accent": "#58a6ff", "accent_bg": "#1d4f85",
-        "border": "#2b394b", "ok": "#3fb950", "danger": "#f85149",
-        "warning": "#d29922",
+        "bg": "#0b1118", "sidebar": "#0f1722", "panel": "#121b27",
+        "card": "#162231", "fg": "#edf3fa", "dim": "#8fa2b8",
+        "input": "#0a1119", "accent": "#6cb8ff", "accent_bg": "#183854",
+        "border": "#26374a", "ok": "#56d38a", "danger": "#ff7b72",
+        "warning": "#e3b341",
     },
     "light": {
-        "bg": "#f3f6fa", "sidebar": "#ffffff", "panel": "#ffffff",
-        "card": "#f7f9fc", "fg": "#17212e", "dim": "#64748b",
+        "bg": "#f2f5f9", "sidebar": "#ffffff", "panel": "#ffffff",
+        "card": "#f8fafc", "fg": "#17212e", "dim": "#64748b",
         "input": "#ffffff", "accent": "#0969da", "accent_bg": "#dbeafe",
-        "border": "#d6dee9", "ok": "#1a7f37", "danger": "#cf222e",
+        "border": "#d5deea", "ok": "#1a7f37", "danger": "#cf222e",
         "warning": "#9a6700",
     },
 }
@@ -91,6 +95,21 @@ ENGINE_CHECK_MS = 2500
 _RETAINED_ROOTS: list[Any] = []
 
 
+def _enable_windows_dpi_awareness() -> None:
+    """Stop Windows from bitmap-scaling the Tk window into a blurry image."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
 def wire_confirmer(app, ask) -> bool:
     """Give the app a prompt callback, unless the user turned prompting off.
 
@@ -112,6 +131,8 @@ def launch(root_dir: str | None = None) -> int:
               "  Windows/macOS: included with the official Python installer")
         print("Meanwhile the terminal interface works: nexus run \"your goal\"")
         return 2
+
+    _enable_windows_dpi_awareness()
 
     from nexus.core.app import App
 
@@ -187,6 +208,13 @@ class NexusWindow:
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
 
         self.root = tk.Tk()
+        try:
+            self.root.tk.call(
+                "tk", "scaling",
+                max(1.0, float(self.root.winfo_fpixels("1i")) / 72.0),
+            )
+        except (tk.TclError, ValueError):
+            pass
         self.root.title("NEXUS Agent Runtime")
         self.root.geometry("1280x800")
         self.root.minsize(980, 660)
@@ -202,6 +230,8 @@ class NexusWindow:
         self._refresh_header()
         self._show_warnings()
         self._pump_id = self.root.after(POLL_MS, self._pump)
+        if state.model_available:
+            self.root.after(50, self._refresh_model_choices)
         if not state.model:
             # No model chosen yet: the customer must run the hardware check and
             # pick one, rather than being handed a default they did not see.
@@ -215,6 +245,22 @@ class NexusWindow:
         return Translator(self.language)
 
     def _build(self) -> None:
+        # Classic Tk scrollbars are created by ScrolledText (not ttk), so style
+        # them through Tk's option database as well. Without this the window
+        # shows bright legacy scrollbars around an otherwise dark interface.
+        for option, value in {
+            "*Scrollbar.background": BG_CARD,
+            "*Scrollbar.troughColor": BG_PANEL,
+            "*Scrollbar.activeBackground": ACCENT_BG,
+            "*Scrollbar.highlightThickness": 0,
+            "*Scrollbar.relief": "flat",
+            "*Scrollbar.borderWidth": 0,
+        }.items():
+            try:
+                self.root.option_add(option, value)
+            except tk.TclError:
+                pass
+
         style = ttk.Style(self.root)
         try:
             style.theme_use("clam")
@@ -226,51 +272,120 @@ class NexusWindow:
         style.configure("Sidebar.TFrame", background=BG_SIDEBAR)
         style.configure("TLabel", background=BG, foreground=FG)
         style.configure("Dim.TLabel", background=BG, foreground=FG_DIM)
+        style.configure("SidebarDim.TLabel", background=BG_SIDEBAR,
+                        foreground=FG_DIM)
         style.configure("Header.TLabel", background=BG, foreground=FG,
-                        font=("Segoe UI", 12, "bold"))
+                        font=(FONT_UI, 14, "bold"))
         style.configure("Title.TLabel", background=BG, foreground=FG,
-                        font=("Segoe UI", 18, "bold"))
+                        font=(FONT_UI, 19, "bold"))
         style.configure("Card.TLabel", background=BG_CARD, foreground=FG)
         style.configure("CardDim.TLabel", background=BG_CARD, foreground=FG_DIM)
-        style.configure("TButton", padding=(11, 6), background=BG_CARD,
-                        foreground=FG, bordercolor=BORDER, focusthickness=0)
+        style.configure(
+            "TButton", padding=(12, 7), background=BG_CARD, foreground=FG,
+            bordercolor=BORDER, lightcolor=BG_CARD, darkcolor=BG_CARD,
+            focusthickness=0, relief="flat", borderwidth=0,
+            font=(FONT_UI, 9),
+        )
         style.map("TButton",
-                  background=[("active", ACCENT_BG), ("disabled", BG_PANEL)],
+                  background=[("pressed", ACCENT_BG), ("active", INPUT_BG),
+                              ("disabled", BG_PANEL)],
                   foreground=[("active", FG), ("disabled", FG_DIM)])
         style.configure("Accent.TButton", padding=(15, 7), background=ACCENT,
-                        foreground="#07111c", font=("Segoe UI", 10, "bold"))
+                        foreground="#07111c", bordercolor=ACCENT,
+                        font=(FONT_UI, 10, "bold"))
         style.map("Accent.TButton", background=[("active", "#78bbff")])
         style.configure("Treeview", background=BG_CARD, fieldbackground=BG_CARD,
-                        foreground=FG, bordercolor=BORDER, rowheight=29)
+                        foreground=FG, bordercolor=BORDER, borderwidth=0,
+                        relief="flat", rowheight=32, font=(FONT_UI, 9))
+        style.layout("Plain.Treeview", [
+            ("Treeview.field", {
+                "sticky": "nswe", "border": "0",
+                "children": [
+                    ("Treeview.padding", {
+                        "sticky": "nswe",
+                        "children": [
+                            ("Treeview.treearea", {"sticky": "nswe"}),
+                        ],
+                    }),
+                ],
+            }),
+        ])
         style.map("Treeview",
                   background=[("selected", ACCENT_BG)],
                   foreground=[("selected", FG)])
         style.configure("Treeview.Heading", background=BG_PANEL,
-                        foreground=FG_DIM, relief="flat")
+                        foreground=FG_DIM, relief="flat", borderwidth=0,
+                        font=(FONT_UI, 9, "bold"))
+        style.configure(
+            "TScrollbar", background=BG_CARD, troughcolor=BG_PANEL,
+            bordercolor=BG_PANEL, lightcolor=BG_CARD, darkcolor=BG_CARD,
+            arrowcolor=FG_DIM, relief="flat", borderwidth=0, arrowsize=11,
+        )
+        style.map(
+            "TScrollbar",
+            background=[("pressed", ACCENT_BG), ("active", INPUT_BG)],
+            arrowcolor=[("active", FG)],
+        )
         style.configure("TCombobox", fieldbackground=INPUT_BG,
-                        background=BG_CARD, foreground=FG)
+                        background=BG_CARD, foreground=FG,
+                        bordercolor=BORDER, arrowcolor=FG_DIM,
+                        lightcolor=INPUT_BG, darkcolor=INPUT_BG,
+                        borderwidth=0, relief="flat")
+        style.configure("TEntry", fieldbackground=INPUT_BG,
+                        foreground=FG, insertcolor=FG,
+                        bordercolor=BORDER, lightcolor=INPUT_BG,
+                        darkcolor=INPUT_BG, borderwidth=0, relief="flat")
+        style.layout("TEntry", [
+            ("Entry.field", {
+                "sticky": "nswe", "border": "0",
+                "children": [
+                    ("Entry.padding", {
+                        "sticky": "nswe",
+                        "children": [
+                            ("Entry.textarea", {"sticky": "nswe"}),
+                        ],
+                    }),
+                ],
+            }),
+        ])
         style.map("TCombobox",
                   fieldbackground=[("readonly", INPUT_BG)],
                   selectbackground=[("readonly", INPUT_BG)],
                   selectforeground=[("readonly", FG)],
                   foreground=[("readonly", FG)])
-        style.configure("TEntry", fieldbackground=INPUT_BG,
-                        foreground=FG, insertcolor=FG)
+        style.configure("TCheckbutton", background=BG, foreground=FG,
+                        indicatorbackground=INPUT_BG,
+                        indicatorforeground=ACCENT,
+                        upperbordercolor=BORDER, lowerbordercolor=BORDER,
+                        font=(FONT_UI, 9))
+        style.map("TCheckbutton",
+                  background=[("active", BG)],
+                  foreground=[("active", FG)])
+        style.configure("Card.TCheckbutton", background=BG_CARD, foreground=FG,
+                        indicatorbackground=INPUT_BG,
+                        indicatorforeground=ACCENT,
+                        upperbordercolor=BORDER, lowerbordercolor=BORDER,
+                        font=(FONT_UI, 9))
+        style.map("Card.TCheckbutton",
+                  background=[("active", BG_CARD)],
+                  foreground=[("active", FG)])
 
         tr = self.tr
         self.root.grid_rowconfigure(0, weight=1)
         self.root.grid_columnconfigure(1, weight=1)
 
-        sidebar = tk.Frame(self.root, bg=BG_SIDEBAR, width=196)
+        sidebar = tk.Frame(self.root, bg=BG_SIDEBAR, width=210,
+                           highlightthickness=0)
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.grid_propagate(False)
         tk.Label(sidebar, text="N", bg=ACCENT, fg="#07111c",
-                 font=("Segoe UI", 16, "bold"), width=2, height=1).pack(
-            anchor="w", padx=18, pady=(20, 10))
+                 font=(FONT_UI, 16, "bold"), width=2, height=1).pack(
+            anchor="w", padx=18, pady=(22, 11))
         tk.Label(sidebar, text="NEXUS", bg=BG_SIDEBAR, fg=FG,
-                 font=("Segoe UI", 15, "bold")).pack(anchor="w", padx=18)
+                 font=(FONT_UI, 16, "bold")).pack(anchor="w", padx=18)
         tk.Label(sidebar, text="AGENT RUNTIME", bg=BG_SIDEBAR, fg=FG_DIM,
-                 font=("Segoe UI", 8, "bold")).pack(anchor="w", padx=18, pady=(0, 18))
+                 font=(FONT_UI, 8, "bold")).pack(anchor="w", padx=18,
+                                                  pady=(0, 20))
 
         self.nav_buttons: dict[str, tk.Button] = {}
         nav_items = [
@@ -280,17 +395,19 @@ class NexusWindow:
         ]
         for key, label in nav_items:
             button = tk.Button(
-                sidebar, text=label, anchor="w", padx=18, pady=9,
+                sidebar, text=label, anchor="w", padx=16, pady=10,
                 bg=BG_SIDEBAR, fg=FG_DIM, activebackground=ACCENT_BG,
                 activeforeground=FG, relief="flat", bd=0,
-                font=("Segoe UI", 10), cursor="hand2",
+                highlightthickness=0,
+                font=(FONT_UI, 10), cursor="hand2",
                 command=lambda name=key: self._show_view(name),
             )
-            button.pack(fill="x", padx=8, pady=1)
+            button.pack(fill="x", padx=9, pady=2)
             self.nav_buttons[key] = button
         tk.Label(sidebar, text=f"NEXUS {__version__}",
                  bg=BG_SIDEBAR, fg=FG_DIM,
-                 font=("Segoe UI", 9)).pack(side="bottom", anchor="w", padx=18, pady=16)
+                 font=(FONT_UI, 8)).pack(side="bottom", anchor="w",
+                                          padx=18, pady=18)
 
         main_area = tk.Frame(self.root, bg=BG)
         main_area.grid(row=0, column=1, sticky="nsew")
@@ -298,14 +415,41 @@ class NexusWindow:
         main_area.grid_columnconfigure(0, weight=1)
 
         top = ttk.Frame(main_area)
-        top.grid(row=0, column=0, sticky="ew", padx=22, pady=(16, 4))
-        self.header = ttk.Label(top, text="", style="Header.TLabel")
+        top.grid(row=0, column=0, sticky="ew", padx=24, pady=(18, 10))
+        top.grid_columnconfigure(0, weight=1)
+        heading = ttk.Frame(top)
+        heading.grid(row=0, column=0, sticky="w")
+        self.header = ttk.Label(
+            heading, text=f"NEXUS {__version__}", style="Header.TLabel")
         self.header.pack(anchor="w")
-        self.status = ttk.Label(top, text=tr("ready"), style="Dim.TLabel")
+        self.status = ttk.Label(heading, text=tr("ready"),
+                                style="Dim.TLabel")
         self.status.pack(anchor="w", pady=(2, 0))
 
+        chips = ttk.Frame(top)
+        chips.grid(row=0, column=1, sticky="e")
+        self.mode_chip = tk.Label(
+            chips, text="", bg=BG_CARD, fg=FG_DIM,
+            font=(FONT_UI, 8, "bold"), padx=10, pady=5,
+            highlightthickness=1, highlightbackground=BORDER)
+        self.mode_chip.pack(side="left", padx=(0, 6))
+        self.engine_chip = tk.Label(
+            chips, text="", bg=BG_CARD, fg=FG_DIM,
+            font=(FONT_UI, 8, "bold"), padx=10, pady=5,
+            highlightthickness=1, highlightbackground=BORDER)
+        self.engine_chip.pack(side="left", padx=(0, 6))
+        self.model_chip = tk.Label(
+            chips, text="", bg=BG_CARD, fg=FG,
+            font=(FONT_UI, 8), padx=10, pady=5,
+            highlightthickness=1, highlightbackground=BORDER)
+        self.model_chip.pack(side="left")
+
+        tk.Frame(main_area, bg=BORDER, height=1).grid(
+            row=1, column=0, sticky="ew")
+
         self.content = ttk.Frame(main_area)
-        self.content.grid(row=2, column=0, sticky="nsew", padx=22, pady=(8, 10))
+        self.content.grid(row=2, column=0, sticky="nsew",
+                          padx=24, pady=(14, 12))
         self.views: dict[str, ttk.Frame] = {}
         self.views["workbench"] = self._build_workbench()
         self.views["team"] = self._build_team_view()
@@ -317,8 +461,12 @@ class NexusWindow:
         self.views["settings"] = self._build_settings_view()
         self.views["logs"] = self._build_logs_view()
 
-        bottom = ttk.Frame(main_area)
-        bottom.grid(row=3, column=0, sticky="ew", padx=22, pady=(0, 14))
+        bottom_shell = tk.Frame(
+            main_area, bg=BG_SIDEBAR, highlightbackground=BORDER,
+            highlightthickness=1)
+        bottom_shell.grid(row=3, column=0, sticky="ew")
+        bottom = ttk.Frame(bottom_shell, style="Sidebar.TFrame")
+        bottom.pack(fill="x", padx=18, pady=10)
         self.offline_btn = ttk.Button(
             bottom,
             text=tr("go_online") if self.vm.offline else tr("go_offline"),
@@ -326,7 +474,7 @@ class NexusWindow:
         self.offline_btn.pack(side="left")
         self.workspace_label = ttk.Label(
             bottom, text=tr("workspace", path=self.app.workspace),
-            style="Dim.TLabel")
+            style="SidebarDim.TLabel")
         self.workspace_label.pack(side="left", padx=12)
 
         model_row = ttk.Frame(bottom)
@@ -338,7 +486,7 @@ class NexusWindow:
             model_row, text=tr("picker_reopen"), command=self.open_model_picker)
         self.picker_btn.pack(side="left", padx=(6, 0))
         self.model_box.bind("<<ComboboxSelected>>", self._on_model_selected)
-        self._load_models()
+        self._load_models([])
 
         self._show_view("workbench")
         self._sync_buttons()
@@ -347,16 +495,41 @@ class NexusWindow:
         tr = self.tr
         view = ttk.Frame(self.content)
         ttk.Label(view, text="Agent 工作台", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(view, text="普通聊天不调用工具；计算、文件和 SSH 任务按需路由。",
-                  style="Dim.TLabel").pack(anchor="w", pady=(0, 10))
+        ttk.Label(
+            view,
+            text="普通聊天不调用工具；计算、文件和 SSH 任务按需路由。",
+            style="Dim.TLabel",
+        ).pack(anchor="w", pady=(2, 12))
 
-        composer = ttk.Frame(view, style="Card.TFrame")
+        self.engine_banner = tk.Frame(
+            view, bg=BG_CARD, highlightbackground=WARNING,
+            highlightthickness=1, bd=0)
+        tk.Label(
+            self.engine_banner, text="模型尚未就绪",
+            bg=BG_CARD, fg=WARNING, font=(FONT_UI, 9, "bold"),
+        ).pack(side="left", padx=(13, 8), pady=9)
+        tk.Label(
+            self.engine_banner,
+            text="普通问答和文件任务需要 Ollama 与可用模型；计算仍可离线执行。",
+            bg=BG_CARD, fg=FG_DIM, font=(FONT_UI, 9),
+        ).pack(side="left", pady=9)
+        ttk.Button(
+            self.engine_banner, text="打开模型中心",
+            command=lambda: self._show_view("models"),
+        ).pack(side="right", padx=9, pady=6)
+        self.engine_banner.pack(fill="x", pady=(0, 12))
+
+        composer = tk.Frame(
+            view, bg=BG_CARD, highlightbackground=BORDER,
+            highlightthickness=1, bd=0)
+        self.workbench_composer = composer
         composer.pack(fill="x", pady=(0, 12))
         self.goal_entry = tk.Text(
             composer, height=4, wrap="word", bg=INPUT_BG, fg=FG,
             insertbackground=FG, relief="flat", padx=12, pady=10,
-            font=("Segoe UI", 10), highlightthickness=1,
-            highlightbackground=BORDER, highlightcolor=ACCENT)
+            font=(FONT_UI, 10), highlightthickness=1,
+            highlightbackground=BORDER, highlightcolor=ACCENT,
+            selectbackground=ACCENT_BG, selectforeground=FG)
         self.goal_entry.pack(fill="x", padx=12, pady=(12, 8))
         self.goal_entry.bind("<Control-Return>", lambda _e: self._start())
         self.goal_entry.bind("<<Modified>>", self._on_goal_changed)
@@ -371,27 +544,45 @@ class NexusWindow:
             buttons, text=tr("run"), style="Accent.TButton", command=self._start)
         self.start_btn.pack(side="right", padx=(0, 8))
 
-        panes = ttk.Panedwindow(view, orient="horizontal")
+        panes = tk.PanedWindow(
+            view, orient="horizontal", bg=BG, bd=0, relief="flat",
+            sashwidth=8, showhandle=False, opaqueresize=True)
         panes.pack(fill="both", expand=True)
-        left = ttk.Frame(panes, style="Card.TFrame")
+        left = self._panel(panes)
         ttk.Label(left, text=tr("steps"), style="CardDim.TLabel").pack(
-            anchor="w", padx=12, pady=(10, 3))
+            anchor="w", padx=14, pady=(12, 4))
         self.steps_view = scrolledtext.ScrolledText(
             left, wrap="word", bg=BG_CARD, fg=FG, relief="flat",
-            insertbackground=FG, font=("Consolas", 10), padx=10, pady=8,
+            bd=0, highlightthickness=0, insertbackground=FG,
+            selectbackground=ACCENT_BG, selectforeground=FG,
+            font=(FONT_MONO, 10), padx=12, pady=9,
+            spacing1=2, spacing3=4,
             state="disabled")
+        self.steps_view.tag_configure("ok", foreground=OK)
+        self.steps_view.tag_configure("err", foreground=DANGER)
         self.steps_view.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        panes.add(left, weight=3)
+        panes.add(left, stretch="always", minsize=360, width=720)
 
-        right = ttk.Frame(panes, style="Card.TFrame")
+        right = self._panel(panes)
         ttk.Label(right, text=tr("activity"), style="CardDim.TLabel").pack(
-            anchor="w", padx=12, pady=(10, 3))
+            anchor="w", padx=14, pady=(12, 4))
         self.log_view = scrolledtext.ScrolledText(
             right, wrap="word", bg=BG_CARD, fg=FG_DIM, relief="flat",
-            font=("Consolas", 9), padx=10, pady=8, state="disabled")
+            bd=0, highlightthickness=0, insertbackground=FG,
+            selectbackground=ACCENT_BG, selectforeground=FG,
+            font=(FONT_MONO, 9), padx=12, pady=9,
+            spacing1=2, spacing3=3, state="disabled")
+        self.log_view.tag_configure("err", foreground=DANGER)
+        self.log_view.tag_configure("warn", foreground=WARNING)
         self.log_view.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        panes.add(right, weight=2)
+        panes.add(right, stretch="always", minsize=260, width=480)
         return view
+
+    def _panel(self, parent) -> tk.Frame:
+        """A restrained one-pixel card; ttk frames cannot express this edge."""
+        return tk.Frame(
+            parent, bg=BG_CARD, highlightbackground=BORDER,
+            highlightthickness=1, bd=0, relief="flat")
 
     def _build_team_view(self) -> ttk.Frame:
         view = ttk.Frame(self.content)
@@ -428,8 +619,10 @@ class NexusWindow:
 
     def _tree(self, parent, columns: tuple[str, ...], headings: dict[str, str],
               height: int = 10) -> ttk.Treeview:
-        frame = ttk.Frame(parent, style="Card.TFrame")
-        tree = ttk.Treeview(frame, columns=columns, show="headings", height=height)
+        frame = self._panel(parent)
+        tree = ttk.Treeview(
+            frame, columns=columns, show="headings", height=height,
+            style="Plain.Treeview")
         for column in columns:
             tree.heading(column, text=headings.get(column, column))
             tree.column(column, width=140, stretch=True)
@@ -460,7 +653,23 @@ class NexusWindow:
         view = ttk.Frame(self.content)
         ttk.Label(view, text="模型中心", style="Title.TLabel").pack(anchor="w")
         self.models_summary = ttk.Label(view, text="", style="Dim.TLabel")
-        self.models_summary.pack(anchor="w", pady=(0, 10))
+        self.models_summary.pack(anchor="w", pady=(2, 10))
+
+        status_card = tk.Frame(
+            view, bg=BG_CARD, highlightbackground=BORDER,
+            highlightthickness=1, bd=0)
+        status_card.pack(fill="x", pady=(0, 10))
+        self.models_diagnostic = tk.Label(
+            status_card, text="正在检测本地模型引擎…", bg=BG_CARD, fg=FG_DIM,
+            justify="left", anchor="w", wraplength=820,
+            font=(FONT_UI, 9))
+        self.models_diagnostic.pack(side="left", fill="x", expand=True,
+                                    padx=14, pady=11)
+        self.start_engine_btn = ttk.Button(
+            status_card, text="启动本地引擎",
+            command=self._start_local_engine)
+        self.start_engine_btn.pack(side="right", padx=10, pady=8)
+
         toolbar = ttk.Frame(view)
         toolbar.pack(fill="x", pady=(0, 8))
         ttk.Button(toolbar, text="使用选中模型", style="Accent.TButton",
@@ -474,9 +683,14 @@ class NexusWindow:
         self.models_tree._frame.pack(fill="both", expand=True, pady=(0, 10))  # type: ignore[attr-defined]
         pull_row = ttk.Frame(view)
         pull_row.pack(fill="x")
+        ttk.Label(pull_row, text="模型名称", style="Dim.TLabel").pack(
+            side="left", padx=(0, 8))
         self.model_pull_var = tk.StringVar()
-        ttk.Entry(pull_row, textvariable=self.model_pull_var).pack(side="left", fill="x", expand=True)
-        ttk.Button(pull_row, text="下载模型", command=self._pull_model_from_view).pack(side="left", padx=(8, 0))
+        ttk.Entry(pull_row, textvariable=self.model_pull_var).pack(
+            side="left", fill="x", expand=True)
+        ttk.Button(pull_row, text="下载模型",
+                   command=self._pull_model_from_view).pack(
+                       side="left", padx=(8, 0))
         return view
 
     def _build_tools_view(self) -> ttk.Frame:
@@ -531,47 +745,109 @@ class NexusWindow:
         view = ttk.Frame(self.content)
         ttk.Label(view, text="SSH 远程管理", style="Title.TLabel").pack(anchor="w")
         self.ssh_summary = ttk.Label(view, text="", style="Dim.TLabel")
-        self.ssh_summary.pack(anchor="w", pady=(0, 8))
+        self.ssh_summary.pack(anchor="w", pady=(2, 10))
 
-        form = ttk.Frame(view, style="Card.TFrame")
-        form.pack(fill="x", pady=(0, 8))
+        self.ssh_offline_banner = tk.Frame(
+            view, bg=BG_CARD, highlightbackground=WARNING,
+            highlightthickness=1, bd=0)
+        tk.Label(
+            self.ssh_offline_banner, text="离线隔离会阻止 SSH",
+            bg=BG_CARD, fg=WARNING, font=(FONT_UI, 9, "bold"),
+        ).pack(side="left", padx=(13, 8), pady=9)
+        self.ssh_offline_text = tk.Label(
+            self.ssh_offline_banner,
+            text="SSH 必须访问远程网络；点击“连接”时会询问是否暂时切换到在线模式。",
+            bg=BG_CARD, fg=FG_DIM, font=(FONT_UI, 9),
+        )
+        self.ssh_offline_text.pack(side="left", pady=9)
+        ttk.Button(
+            self.ssh_offline_banner, text="切换到在线",
+            command=lambda: self._set_offline(False),
+        ).pack(side="right", padx=9, pady=6)
+
+        form = self._panel(view)
+        form.pack(fill="x", pady=(0, 10))
+        self.ssh_form_frame = form
+        form.grid_columnconfigure(1, weight=1)
         self.ssh_vars = {
             "host": tk.StringVar(), "port": tk.StringVar(value="22"),
             "user": tk.StringVar(), "auth": tk.StringVar(value="password"),
-            "secret": tk.StringVar(), "root": tk.StringVar(value="/"),
+            "passphrase": tk.StringVar(), "root": tk.StringVar(value="/"),
             "allowed": tk.StringVar(),
         }
         self.ssh_agent_var = tk.BooleanVar(value=False)
-        fields = [
-            ("主机", "host", 22), ("端口", "port", 7), ("用户", "user", 16),
-            ("认证", "auth", 10), ("密码/私钥", "secret", 24),
-            ("远程根目录", "root", 18), ("允许命令前缀", "allowed", 20),
-        ]
-        for row_index, (label, key, width) in enumerate(fields[:4]):
+        for row_index, (label, key) in enumerate([
+            ("主机 / SSH 地址", "host"), ("端口", "port"),
+            ("用户名", "user"), ("认证方式", "auth"),
+        ]):
             ttk.Label(form, text=label, style="CardDim.TLabel").grid(
-                row=row_index, column=0, sticky="w", padx=(10, 6), pady=5)
+                row=row_index, column=0, sticky="w", padx=(14, 10), pady=6)
             if key == "auth":
                 control = ttk.Combobox(
                     form, textvariable=self.ssh_vars[key],
-                    values=("password", "key"), state="readonly", width=width)
+                    values=("password", "key"), state="readonly")
+                control.bind("<<ComboboxSelected>>",
+                             lambda _event: self._on_ssh_auth_change())
             else:
-                control = ttk.Entry(form, textvariable=self.ssh_vars[key], width=width)
-            control.grid(row=row_index, column=1, sticky="ew", pady=5)
-        for row_index, (label, key, width) in enumerate(fields[4:], start=4):
-            ttk.Label(form, text=label, style="CardDim.TLabel").grid(
-                row=row_index, column=0, sticky="w", padx=(10, 6), pady=5)
-            ttk.Entry(form, textvariable=self.ssh_vars[key], width=width).grid(
-                row=row_index, column=1, sticky="ew", pady=5)
-        ttk.Checkbutton(form, text="允许 Agent 执行受限命令",
-                        variable=self.ssh_agent_var).grid(
-            row=7, column=1, sticky="w", pady=5)
+                control = ttk.Entry(form, textvariable=self.ssh_vars[key])
+            control.grid(row=row_index, column=1, sticky="ew",
+                         padx=(0, 14), pady=6)
+
+        ttk.Label(form, text="密码 / 私钥", style="CardDim.TLabel").grid(
+            row=4, column=0, sticky="nw", padx=(14, 10), pady=(8, 6))
+        secret_area = tk.Frame(form, bg=BG_CARD)
+        secret_area.grid(row=4, column=1, sticky="ew",
+                         padx=(0, 14), pady=(7, 6))
+        self.ssh_secret_entry = ttk.Entry(secret_area, show="•")
+        self.ssh_secret_entry.pack(fill="x")
+
+        self.ssh_key_frame = tk.Frame(secret_area, bg=BG_CARD)
+        self.ssh_key_text = tk.Text(
+            self.ssh_key_frame, height=4, wrap="none", bg=INPUT_BG, fg=FG,
+            insertbackground=FG, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=BORDER,
+            selectbackground=ACCENT_BG, selectforeground=FG,
+            font=(FONT_MONO, 9), padx=8, pady=7)
+        self.ssh_key_text.pack(side="left", fill="both", expand=True)
+        ttk.Button(
+            self.ssh_key_frame, text="选择私钥文件",
+            command=self._load_private_key_file,
+        ).pack(side="left", padx=(8, 0))
+
+        ttk.Label(form, text="私钥口令", style="CardDim.TLabel").grid(
+            row=5, column=0, sticky="w", padx=(14, 10), pady=6)
+        ttk.Entry(
+            form, textvariable=self.ssh_vars["passphrase"], show="•",
+        ).grid(row=5, column=1, sticky="ew", padx=(0, 14), pady=6)
+
+        ttk.Label(form, text="远程根目录", style="CardDim.TLabel").grid(
+            row=6, column=0, sticky="w", padx=(14, 10), pady=6)
+        ttk.Entry(
+            form, textvariable=self.ssh_vars["root"],
+        ).grid(row=6, column=1, sticky="ew", padx=(0, 14), pady=6)
+
+        ttk.Label(form, text="Agent 命令前缀", style="CardDim.TLabel").grid(
+            row=7, column=0, sticky="w", padx=(14, 10), pady=6)
+        ttk.Entry(
+            form, textvariable=self.ssh_vars["allowed"],
+        ).grid(row=7, column=1, sticky="ew", padx=(0, 14), pady=6)
+
+        ttk.Checkbutton(
+            form, text="允许 Agent 执行受限命令（仅允许上面的前缀）",
+            variable=self.ssh_agent_var, style="Card.TCheckbutton",
+        ).grid(row=8, column=1, sticky="w", pady=6)
+
         ssh_actions = ttk.Frame(form, style="Card.TFrame")
-        ssh_actions.grid(row=8, column=0, columnspan=2, sticky="w", padx=10, pady=(4, 10))
+        ssh_actions.grid(row=9, column=0, columnspan=2, sticky="w",
+                         padx=12, pady=(5, 12))
         ttk.Button(ssh_actions, text="保存服务器", style="Accent.TButton",
                    command=self._save_ssh_server).pack(side="left")
         ttk.Button(ssh_actions, text="连接", command=self._connect_ssh).pack(side="left", padx=6)
         ttk.Button(ssh_actions, text="断开", command=self._disconnect_ssh).pack(side="left")
-        ttk.Button(ssh_actions, text="删除", command=self._delete_ssh_server).pack(side="left", padx=6)
+        ttk.Button(ssh_actions, text="新建", command=self._reset_ssh_form).pack(
+            side="left", padx=6)
+        ttk.Button(ssh_actions, text="删除",
+                   command=self._delete_ssh_server).pack(side="left")
 
         self.ssh_servers_tree = self._tree(
             view, ("name", "address", "agent", "state"),
@@ -580,16 +856,19 @@ class NexusWindow:
         self.ssh_servers_tree._frame.pack(fill="x", pady=(0, 8))  # type: ignore[attr-defined]
         self.ssh_servers_tree.bind("<<TreeviewSelect>>", self._on_ssh_select)
 
-        terminal = ttk.Frame(view, style="Card.TFrame")
+        terminal = self._panel(view)
         terminal.pack(fill="x", pady=(0, 8))
         self.ssh_command_var = tk.StringVar()
         ttk.Entry(terminal, textvariable=self.ssh_command_var).pack(
-            side="left", fill="x", expand=True, padx=10, pady=10)
+            side="left", fill="x", expand=True, padx=12, pady=10)
         ttk.Button(terminal, text="执行", command=self._run_ssh_command).pack(
-            side="right", padx=10, pady=10)
+            side="right", padx=10, pady=8)
         self.ssh_output = scrolledtext.ScrolledText(
             view, height=9, bg="#070b0f", fg="#b8e7c3", relief="flat",
-            font=("Consolas", 9), padx=10, pady=8, state="disabled")
+            bd=0, highlightthickness=0, insertbackground="#b8e7c3",
+            selectbackground=ACCENT_BG, selectforeground=FG,
+            font=(FONT_MONO, 9), padx=12, pady=9,
+            spacing1=2, spacing3=3, state="disabled")
         self.ssh_output.pack(fill="both", expand=True, pady=(0, 8))
 
         remote_bar = ttk.Frame(view)
@@ -605,6 +884,7 @@ class NexusWindow:
         self.ssh_files_list.pack(fill="x", pady=(6, 0))
         self.ssh_files_list.bind(
             "<Double-Button-1>", lambda _e: self._open_ssh_selected_entry())
+        self._on_ssh_auth_change()
         return view
 
     def _build_settings_view(self) -> ttk.Frame:
@@ -629,7 +909,7 @@ class NexusWindow:
         ]
         for index, (key, label, choices) in enumerate(keys):
             row, column = divmod(index, 2)
-            box = ttk.Frame(settings_grid, style="Card.TFrame")
+            box = self._panel(settings_grid)
             box.grid(row=row, column=column, sticky="ew", padx=5, pady=5)
             settings_grid.grid_columnconfigure(column, weight=1)
             ttk.Label(box, text=label, style="CardDim.TLabel").pack(
@@ -772,13 +1052,18 @@ class NexusWindow:
 
     # ------------------------------------------------------------ models view
     def _refresh_models_view(self) -> None:
+        provider = getattr(self.app.adapter, "name", "")
+        active = self.app.models.active() or "未选择"
         self.models_summary.configure(
-            text=f"后端：{getattr(self.app.adapter, 'name', '')} · "
-                 f"当前模型：{self.app.models.active() or '未选择'} · "
+            text=f"后端：{provider} · 当前模型：{active} · "
                  f"{'离线' if self.app.offline else '在线'}")
         self.models_tree.delete(*self.models_tree.get_children())
+        self.start_engine_btn.configure(
+            state="normal" if provider == "ollama" else "disabled")
 
         def done(items) -> None:
+            names = [info.name for info in items]
+            self._load_models(names)
             for info in items:
                 self.models_tree.insert(
                     "", "end", iid=info.name,
@@ -788,12 +1073,62 @@ class NexusWindow:
                         f"{info.parameter_size} {info.quantization} "
                         f"ctx={info.context_length}".strip(),
                     ))
+            active_name = self.app.models.active()
+            if not names:
+                self.models_diagnostic.configure(
+                    text=("Ollama 已运行，但还没有本地模型。请联网后在终端运行 "
+                          "`ollama pull qwen2.5:0.5b`，或在上方输入模型名下载。"),
+                    fg=WARNING)
+            elif active_name and active_name not in names:
+                self.models_diagnostic.configure(
+                    text=(f"配置的模型 {active_name} 未安装。请选中一个已安装模型"
+                          "并点击“使用选中模型”。"),
+                    fg=WARNING)
+            elif active_name:
+                self.models_diagnostic.configure(
+                    text=f"模型引擎就绪，当前使用 {active_name}。",
+                    fg=OK)
+            else:
+                self.models_diagnostic.configure(
+                    text="模型引擎已运行，但尚未选择模型。",
+                    fg=WARNING)
 
         def failed(message: str) -> None:
             self.models_tree.insert(
                 "", "end", values=("无法读取模型", message, ""))
+            self.models_diagnostic.configure(
+                text=("本地 Ollama 未启动或不可达。请先运行 `ollama serve`，"
+                      f"或点击“启动本地引擎”。\n{message}"),
+                fg=DANGER)
 
         self._run_async(self.app.models.installed, done, failed)
+
+    def _start_local_engine(self) -> None:
+        self.start_engine_btn.configure(state="disabled")
+        self.models_diagnostic.configure(
+            text="正在请求启动本地 Ollama…", fg=FG_DIM)
+
+        def work():
+            result = self.app.start_model_engine()
+            if not result.get("ok"):
+                raise RuntimeError(result.get("detail") or "Ollama 启动失败")
+            for _ in range(24):
+                if self.app.adapter.available():
+                    return result
+                time.sleep(0.25)
+            return result
+
+        def done(_result) -> None:
+            self._append_log("本地模型引擎已启动")
+            self._refresh_models_view()
+            self._start_engine_probe()
+
+        def failed(message: str) -> None:
+            self.models_diagnostic.configure(
+                text=f"未能启动 Ollama：{message}", fg=DANGER)
+            self.start_engine_btn.configure(state="normal")
+
+        self._run_async(work, done, failed)
 
     def _use_selected_model(self) -> None:
         selection = self.models_tree.selection()
@@ -956,15 +1291,27 @@ class NexusWindow:
         self.file_message.configure(text=f"已导出到：{destination}")
 
     # -------------------------------------------------------------- ssh view
-    def _refresh_ssh(self) -> None:
+    def _refresh_ssh(self, message: str | None = None) -> None:
         def done(status: dict[str, Any]) -> None:
             available = bool(status.get("available"))
             servers = status.get("servers") or []
             self._ssh_servers = servers
-            self.ssh_summary.configure(
-                text=("SSH 后端就绪" if available
-                      else status.get("reason") or "SSH 后端不可用")
-                + f" · {len(servers)} 台服务器")
+            if available and self.app.offline:
+                self.ssh_offline_text.configure(
+                    text=("当前离线隔离模式会阻止连接；点击“连接”时会询问是否"
+                          "暂时切换到在线模式。"))
+                if not self.ssh_offline_banner.winfo_ismapped():
+                    self.ssh_offline_banner.pack(
+                        fill="x", pady=(0, 10), before=self.ssh_form_frame)
+            else:
+                self.ssh_offline_banner.pack_forget()
+            default_summary = (
+                (("SSH 后端就绪 · 离线隔离" if self.app.offline
+                  else "SSH 后端就绪 · 在线模式")
+                 if available else status.get("reason") or "SSH 后端不可用")
+                + (f" · {len(servers)} 台服务器" if available else "")
+            )
+            self.ssh_summary.configure(text=message or default_summary)
             self.ssh_servers_tree.delete(*self.ssh_servers_tree.get_children())
             for server in servers:
                 self.ssh_servers_tree.insert(
@@ -975,6 +1322,10 @@ class NexusWindow:
                         "允许" if server["agent_enabled"] else "关闭",
                         "已连接" if server["connected"] else "未连接",
                     ))
+            selected = getattr(self, "_ssh_selected_id", "")
+            if selected in {server["id"] for server in servers}:
+                self.ssh_servers_tree.selection_set(selected)
+                self.ssh_servers_tree.focus(selected)
 
         self._run_async(self.app.ssh.status, done,
                         lambda msg: self.ssh_summary.configure(text=msg))
@@ -992,10 +1343,77 @@ class NexusWindow:
         self.ssh_vars["port"].set(str(server["port"]))
         self.ssh_vars["user"].set(server["username"])
         self.ssh_vars["auth"].set(server["auth_type"])
-        self.ssh_vars["secret"].set("")
+        self._set_ssh_secret("")
+        self._on_ssh_auth_change()
         self.ssh_vars["root"].set(server["remote_root"])
         self.ssh_vars["allowed"].set(",".join(server["allowed_commands"]))
         self.ssh_agent_var.set(bool(server["agent_enabled"]))
+
+    def _on_ssh_auth_change(self) -> None:
+        """Show a masked password field or a multiline private-key editor."""
+        if getattr(self, "ssh_vars", {}).get("auth") is None:
+            return
+        if self.ssh_vars["auth"].get() == "key":
+            self.ssh_secret_entry.pack_forget()
+            self.ssh_key_frame.pack(fill="x")
+        else:
+            self.ssh_key_frame.pack_forget()
+            self.ssh_secret_entry.pack(fill="x")
+
+    def _ssh_secret_value(self) -> str:
+        if self.ssh_vars["auth"].get() == "key":
+            return self.ssh_key_text.get("1.0", "end-1c")
+        return self.ssh_secret_entry.get()
+
+    def _set_ssh_secret(self, value: str) -> None:
+        self.ssh_secret_entry.delete(0, "end")
+        self.ssh_secret_entry.insert(0, value)
+        self.ssh_key_text.delete("1.0", "end")
+        if value:
+            self.ssh_key_text.insert("1.0", value)
+
+    def _load_private_key_file(self) -> None:
+        from pathlib import Path
+
+        source = filedialog.askopenfilename(
+            title="选择 SSH 私钥文件",
+            filetypes=[("SSH 私钥", "*"), ("所有文件", "*")],
+        )
+        if not source:
+            return
+        try:
+            raw = Path(source).read_text(
+                encoding="utf-8", errors="strict")
+        except Exception as exc:
+            self.ssh_summary.configure(text=f"读取私钥失败: {exc}")
+            return
+        if len(raw) > 200_000 or "PRIVATE KEY" not in raw:
+            self.ssh_summary.configure(
+                text="所选文件不像 OpenSSH/PEM 私钥；请选择正确的私钥文件")
+            return
+        self.ssh_vars["auth"].set("key")
+        self._on_ssh_auth_change()
+        self._set_ssh_secret(raw)
+        self.ssh_summary.configure(text=f"已载入私钥：{Path(source).name}")
+
+    def _reset_ssh_form(self) -> None:
+        self._ssh_selected_id = ""
+        try:
+            self.ssh_servers_tree.selection_remove(
+                *self.ssh_servers_tree.selection())
+        except tk.TclError:
+            pass
+        self.ssh_vars["host"].set("")
+        self.ssh_vars["port"].set("22")
+        self.ssh_vars["user"].set("")
+        self.ssh_vars["auth"].set("password")
+        self.ssh_vars["passphrase"].set("")
+        self.ssh_vars["root"].set("/")
+        self.ssh_vars["allowed"].set("")
+        self.ssh_agent_var.set(False)
+        self._set_ssh_secret("")
+        self._on_ssh_auth_change()
+        self.ssh_summary.configure(text="新服务器表单已清空")
 
     def _ssh_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -1010,14 +1428,17 @@ class NexusWindow:
                 self.ssh_vars["allowed"].get().split(",") if item.strip()
             ],
         }
-        secret = self.ssh_vars["secret"].get()
+        secret = self._ssh_secret_value()
         if secret:
             payload["secret"] = secret
+        passphrase = self.ssh_vars["passphrase"].get()
+        if passphrase:
+            payload["passphrase"] = passphrase
         if getattr(self, "_ssh_selected_id", ""):
             payload["id"] = self._ssh_selected_id
         return payload
 
-    def _save_ssh_server(self) -> None:
+    def _save_ssh_server(self, connect_after: bool = False) -> None:
         try:
             payload = self._ssh_payload()
         except ValueError as exc:
@@ -1027,19 +1448,34 @@ class NexusWindow:
 
         def done(server: dict[str, Any]) -> None:
             self._ssh_selected_id = server["id"]
-            self.ssh_vars["secret"].set("")
+            self._set_ssh_secret("")
             self.app.refresh_ssh_permissions()
-            self.ssh_summary.configure(text=f"已保存：{server['name']}")
-            self._refresh_ssh()
+            self._refresh_ssh(f"已保存：{server['name']}")
+            if connect_after:
+                self._connect_ssh()
 
         self._run_async(
             lambda: self.app.ssh.save_server(payload, server_id),
             done, lambda msg: self.ssh_summary.configure(text=msg))
 
     def _connect_ssh(self, trust: str | None = None) -> None:
+        if self.vm.offline:
+            if not self._ask(
+                    "SSH 必须访问远程网络，当前离线隔离模式会阻止连接。\n\n"
+                    "是否暂时切换到在线模式并继续连接？"):
+                self.ssh_summary.configure(text="已取消连接；保持离线模式")
+                return
+            self._set_offline(False)
+
         server_id = getattr(self, "_ssh_selected_id", "")
         if not server_id:
-            self.ssh_summary.configure(text="请先选择服务器")
+            if (self.ssh_vars["host"].get().strip()
+                    and self.ssh_vars["user"].get().strip()):
+                self.ssh_summary.configure(text="正在保存服务器并连接…")
+                self._save_ssh_server(connect_after=True)
+            else:
+                self.ssh_summary.configure(
+                    text="请选择已保存服务器，或填写主机、用户名和凭据后连接")
             return
         from nexus.ssh.manager import HostKeyUnverified
 
@@ -1059,12 +1495,14 @@ class NexusWindow:
                 else:
                     self.ssh_summary.configure(text="已取消，不信任 Host Key")
                 return
-            self.ssh_summary.configure(text=f"已连接服务器: {server_id}")
             self._append_ssh_output(f"已连接 {value['host_key_fingerprint']}")
-            self._refresh_ssh()
+            self._refresh_ssh(f"已连接服务器: {server_id}")
 
         self._run_async(work, done,
-                        lambda msg: self.ssh_summary.configure(text=msg))
+                        lambda msg: (
+                            self.ssh_summary.configure(text=msg),
+                            self._append_ssh_output(f"连接失败: {msg}"),
+                        ))
 
     def _disconnect_ssh(self) -> None:
         server_id = getattr(self, "_ssh_selected_id", "")
@@ -1072,7 +1510,7 @@ class NexusWindow:
             return
         self.app.ssh.disconnect(server_id)
         self._append_ssh_output("已断开 SSH 连接")
-        self._refresh_ssh()
+        self._refresh_ssh("已断开 SSH 连接")
 
     def _delete_ssh_server(self) -> None:
         server_id = getattr(self, "_ssh_selected_id", "")
@@ -1082,8 +1520,8 @@ class NexusWindow:
         self.app.ssh.delete_server(server_id)
         self.app.refresh_ssh_permissions()
         self._ssh_selected_id = ""
-        self.ssh_vars["secret"].set("")
-        self._refresh_ssh()
+        self._set_ssh_secret("")
+        self._refresh_ssh("服务器和加密凭据已删除")
 
     def _append_ssh_output(self, text: str) -> None:
         self.ssh_output.configure(state="normal")
@@ -1257,6 +1695,30 @@ class NexusWindow:
         goal = self.goal_entry.get("1.0", "end").strip()
         if not goal or self.controller is None:
             return
+        route = self.app.task_router.route(goal, self.app.tools.names())
+        if route.mode != "calculate" and not self.vm.engine_ready:
+            self.status.configure(text="正在确认模型引擎…", foreground=FG_DIM)
+
+            def probe() -> tuple[bool, str]:
+                try:
+                    ready = bool(self.app.adapter.available())
+                except Exception:
+                    ready = False
+                reason = "" if ready else self.app.model_diagnostic()
+                return ready, reason
+
+            def done(result: tuple[bool, str]) -> None:
+                ready, reason = result
+                self.vm.engine_ready = bool(ready)
+                self._refresh_header()
+                if ready:
+                    self._start()
+                    return
+                self._append_log(f"无法开始：{reason}")
+                self._show_view("models")
+
+            self._run_async(probe, done)
+            return
         if self.controller.start(goal):
             self._render_steps()
             self._sync_buttons()
@@ -1266,14 +1728,14 @@ class NexusWindow:
             self.controller.cancel()
             self._sync_buttons()
 
-    def _load_models(self) -> None:
+    def _load_models(self, installed: list[str] | None = None) -> None:
         """Fill the selector with installed models, then ones worth downloading."""
         from nexus.ui.model_choices import build_options, label_for
 
-        try:
-            names = self.app.models.names()
-        except Exception:
-            names = []
+        # Never touch the model engine from the Tk thread: a slow local
+        # inference daemon used to freeze the whole window during startup.
+        # An already-fetched list can be passed by async callers.
+        names = list(installed or [])
         self._model_rows = build_options(
             self.app.hardware, names, self.tr,
             include_catalog=self.app.models.can_download(),
@@ -1288,6 +1750,16 @@ class NexusWindow:
             self.model_box.set(self._model_rows[0]["label"])
         else:
             self.model_box.set(self.tr("no_model"))
+
+    def _refresh_model_choices(self) -> None:
+        """Fetch installed model names off the Tk thread, then repaint."""
+        def done(names) -> None:
+            self._load_models(list(names))
+
+        self._run_async(
+            self.app.models.names, done,
+            lambda _message: self._load_models([]),
+        )
 
     def _chosen_model(self) -> dict | None:
         label = self.model_box.get()
@@ -1313,7 +1785,7 @@ class NexusWindow:
         """Apply the customer's own choice from the picker."""
         name = row["name"]
         if name == self.app.models.active():
-            self._load_models()
+            self._refresh_model_choices()
             return
         if row["needs_download"]:
             self._download_model(name, row)
@@ -1323,15 +1795,15 @@ class NexusWindow:
         except Exception as exc:
             self._append_log(self.tr("model_switch_failed", model=name,
                                      reason=exc))
-            self._load_models()
+            self._refresh_model_choices()
             return
         self._apply_active_model(name)
-        self._load_models()
+        self._refresh_model_choices()
 
     def _on_model_selected(self, _event=None) -> None:
         chosen = self._chosen_model()
         if chosen is None:
-            self._load_models()
+            self._refresh_model_choices()
             return
         name = chosen["name"]
         if name == self.app.models.active():
@@ -1348,7 +1820,7 @@ class NexusWindow:
         except Exception as exc:
             self._append_log(self.tr("model_switch_failed", model=name,
                                      reason=exc))
-            self._load_models()
+            self._refresh_model_choices()
             return
         self._apply_active_model(name)
 
@@ -1369,11 +1841,11 @@ class NexusWindow:
 
         size = next((m.size_gb for m in CATALOG if m.name == name), 0)
         if not self._ask(self.tr("model_pull_confirm", model=name, size=size)):
-            self._load_models()
+            self._refresh_model_choices()
             return
         if self.app.offline:
             self._append_log(self.tr("pull_needs_online"))
-            self._load_models()
+            self._refresh_model_choices()
             return
 
         self._append_log(self.tr("model_pull_started", model=name))
@@ -1391,20 +1863,25 @@ class NexusWindow:
 
     def _after_download(self, name: str, message: str) -> None:
         self._append_log(message)
-        self._load_models()
         try:
             self.app.set_model(name)
         except Exception:
             return
         self._apply_active_model(name)
+        self._refresh_model_choices()
 
     def _toggle_offline(self) -> None:
-        self.app.set_offline(not self.app.offline)
+        self._set_offline(not self.app.offline)
+
+    def _set_offline(self, offline: bool) -> None:
+        self.app.set_offline(bool(offline))
         self.vm.offline = self.app.offline
         self._refresh_header()
         tr = self.tr
         mode = tr("offline") if self.app.offline else tr("online")
         self._append_log(tr("mode", mode=mode))
+        if self.ssh_offline_banner.winfo_ismapped():
+            self._refresh_ssh()
 
     def _on_close(self) -> None:
         if self.vm.can_cancel:
@@ -1472,7 +1949,7 @@ class NexusWindow:
         self.vm.engine_ready = ready
         self._refresh_header()
         if ready:
-            self._load_models()
+            self._refresh_model_choices()
             self._append_log(self.tr("engine_ready"))
         else:
             self._append_log(self.tr("engine_missing"))
@@ -1486,10 +1963,14 @@ class NexusWindow:
 
     # -------------------------------------------------------------- drawing
     def _render_steps(self) -> None:
-        text = "\n".join(self.vm.step_lines())
         self.steps_view.configure(state="normal")
         self.steps_view.delete("1.0", "end")
-        self.steps_view.insert("1.0", text)
+        lines = self.vm.step_lines()
+        for index, line in enumerate(lines):
+            failed = "失败" in line or "ERR" in line
+            self.steps_view.insert(
+                "end", line + ("\n" if index < len(lines) - 1 else ""),
+                ("err" if failed else "ok",))
         self.steps_view.configure(state="disabled")
         self.steps_view.see("end")
 
@@ -1523,15 +2004,43 @@ class NexusWindow:
     def _render_log(self) -> None:
         self.log_view.configure(state="normal")
         self.log_view.delete("1.0", "end")
-        self.log_view.insert("1.0", "\n".join(self.vm.log))
+        for index, line in enumerate(self.vm.log):
+            lower = line.lower()
+            tag = ("err" if ("失败" in line or "error" in lower)
+                   else "warn" if ("警告" in line or "warning" in lower)
+                   else "")
+            self.log_view.insert(
+                "end", line + ("\n" if index < len(self.vm.log) - 1 else ""),
+                (tag,) if tag else ())
         self.log_view.configure(state="disabled")
         self.log_view.see("end")
 
     def _refresh_header(self) -> None:
-        self.header.configure(text=self.vm.header())
         tr = self.tr
+        self.header.configure(text=f"NEXUS {__version__} · Agent Runtime")
+        mode_text = tr("offline") if self.vm.offline else tr("online")
+        self.mode_chip.configure(
+            text=f"● {mode_text}",
+            fg=OK if self.vm.offline else WARNING,
+            highlightbackground=OK if self.vm.offline else WARNING,
+        )
+        engine_text = (tr("engine_ready") if self.vm.engine_ready
+                       else tr("engine_offline"))
+        self.engine_chip.configure(
+            text=f"● {engine_text}",
+            fg=OK if self.vm.engine_ready else DANGER,
+            highlightbackground=OK if self.vm.engine_ready else DANGER,
+        )
+        self.model_chip.configure(
+            text=f"{tr('model')} {self.vm.model or tr('no_model')}")
         self.offline_btn.configure(
             text=tr("go_online") if self.vm.offline else tr("go_offline"))
+        if not self.vm.engine_ready:
+            if not self.engine_banner.winfo_ismapped():
+                self.engine_banner.pack(
+                    fill="x", pady=(0, 12), before=self.workbench_composer)
+        else:
+            self.engine_banner.pack_forget()
 
     def _show_warnings(self) -> None:
         for warning in self.vm.warnings:

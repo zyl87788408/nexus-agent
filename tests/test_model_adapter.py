@@ -138,7 +138,7 @@ def test_openai_compatible_adapter_is_blocked_in_offline_mode(monkeypatch):
         adapter.chat([{"role": "user", "content": "hello"}])
 
 
-def test_chat_disables_unused_hidden_thinking(monkeypatch):
+def test_chat_does_not_send_optional_think_to_every_model(monkeypatch):
     seen = {}
 
     def fake_request(url, **kwargs):
@@ -152,8 +152,96 @@ def test_chat_disables_unused_hidden_thinking(monkeypatch):
     reply = adapter.chat([{"role": "user", "content": "hello"}])
 
     assert seen["url"].endswith("/api/chat")
-    assert seen["payload"]["think"] is False
+    assert "think" not in seen["payload"]
     assert reply.content == "ready"
+
+
+def test_reasoning_only_answer_retries_once_with_thinking_disabled(monkeypatch):
+    payloads = []
+
+    def fake_request(url, **kwargs):
+        payloads.append(kwargs["data"])
+        if len(payloads) == 1:
+            return {
+                "model": "qwen3:1.7b",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "thinking": "private reasoning only",
+                },
+            }
+        return {
+            "model": "qwen3:1.7b",
+            "message": {"role": "assistant", "content": "最终回答"},
+        }
+
+    monkeypatch.setattr("nexus.model.ollama.net_guard.request", fake_request)
+    adapter = OllamaAdapter(model="qwen3:1.7b")
+    reply = adapter.chat([{"role": "user", "content": "你好"}])
+
+    assert len(payloads) == 2
+    assert "think" not in payloads[0]
+    assert payloads[1]["think"] is False
+    assert reply.content == "最终回答"
+
+
+def test_ollama_available_requires_the_selected_model(monkeypatch):
+    def fake_request(url, **kwargs):
+        return {"models": [{"name": "other:1b"}]}
+
+    monkeypatch.setattr("nexus.model.ollama.net_guard.request", fake_request)
+    assert OllamaAdapter(model="missing:1b").available() is False
+    assert OllamaAdapter(model="other:1b").available() is True
+
+
+def test_ollama_error_field_is_not_silently_treated_as_empty_text(monkeypatch):
+    def fake_request(url, **kwargs):
+        return {"error": "model requires more system memory"}
+
+    monkeypatch.setattr("nexus.model.ollama.net_guard.request", fake_request)
+    adapter = OllamaAdapter(model="qwen2.5:1.5b")
+    with pytest.raises(ModelUnavailable, match="more system memory"):
+        adapter.chat([{"role": "user", "content": "hello"}])
+
+
+def test_openai_adapter_normalises_tool_history(monkeypatch):
+    seen = {}
+
+    def fake_request(url, **kwargs):
+        seen["payload"] = kwargs["data"]
+        return {
+            "model": "provider-model",
+            "choices": [{
+                "message": {"role": "assistant", "content": "done"},
+            }],
+        }
+
+    monkeypatch.setenv("NEXUS_TEST_CLOUD_KEY", "secret")
+    monkeypatch.setattr("nexus.model.openai.net_guard.request", fake_request)
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://example.invalid/v1",
+        model="provider-model",
+        api_key_env="NEXUS_TEST_CLOUD_KEY",
+    )
+    reply = adapter.chat([
+        {"role": "user", "content": "read a.txt"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                ToolCall("read_file", {"path": "a.txt"}).to_wire(),
+            ],
+        },
+        {"role": "tool", "tool_name": "read_file", "content": "alpha"},
+    ])
+
+    messages = seen["payload"]["messages"]
+    call = messages[1]["tool_calls"][0]
+    assert isinstance(call["function"]["arguments"], str)
+    assert call["function"]["arguments"] == '{"path":"a.txt"}'
+    assert messages[2]["tool_call_id"] == call["id"]
+    assert "tool_name" not in messages[2]
+    assert reply.content == "done"
 
 
 def test_manager_select_rejects_missing_model():

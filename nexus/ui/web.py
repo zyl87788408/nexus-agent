@@ -38,7 +38,7 @@ from nexus.core.app import App
 from nexus.core.config import DEFAULTS
 from nexus.model.adapter import ModelUnavailable
 from nexus.model.catalog import CATALOG
-from nexus.runtime.task_router import route_goal
+from nexus.runtime.task_router import MODE_CALCULATE, route_goal
 from nexus.security.audit import current_task
 from nexus.ssh.manager import (
     ConfirmationRequired,
@@ -206,6 +206,8 @@ class WebController:
                 return 200, self.set_mode(body or {})
             if method == "GET" and path == "/api/models":
                 return 200, self.models()
+            if method == "POST" and path == "/api/models/start-engine":
+                return 200, self.start_model_engine()
             if method == "POST" and path == "/api/models/select":
                 return 200, self.select_model(body or {})
             if method == "POST" and path == "/api/models/pull":
@@ -326,15 +328,29 @@ class WebController:
                     "installed": model.name in names,
                     "strengths": model.strengths,
                 })
+        available = (not error
+                     and (not active or active in names)
+                     and (bool(names) if active else True))
+        diagnostic = "" if available else self.app.model_diagnostic()
         return {
             "provider": getattr(self.app.adapter, "name", ""),
             "active": active,
-            "available": not error,
+            "available": available,
             "error": error,
+            "diagnostic": diagnostic,
             "installed": installed,
             "catalog": catalog,
             "can_download": self.app.models.can_download(),
             "offline": self.app.offline,
+        }
+
+    def start_model_engine(self) -> dict[str, Any]:
+        result = self.app.start_model_engine()
+        return {
+            "ok": bool(result.get("ok")),
+            "name": result.get("name", ""),
+            "detail": result.get("detail", ""),
+            "diagnostic": self.app.model_diagnostic(),
         }
 
     def select_model(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -372,6 +388,8 @@ class WebController:
         if len(goal) > 20_000:
             raise ValueError("goal is too long")
         route = self.app.task_router.route(goal, self.app.tools.names())
+        if route.mode != MODE_CALCULATE and not self.app.model_available():
+            raise ModelUnavailable(self.app.model_diagnostic())
         plan_factory = None
         if body.get("plan", True) and route.use_planner:
             plan_factory = lambda: self.app.plan_for(goal)

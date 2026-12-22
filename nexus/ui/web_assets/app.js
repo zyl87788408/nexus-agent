@@ -9,6 +9,8 @@ const state = {
   taskRoutes: {},
   localDownloadUrl: "",
   localDownloadPath: "",
+  offline: true,
+  modelAvailable: false,
 };
 
 function h(tag, attrs = {}, ...children) {
@@ -126,6 +128,8 @@ function renderHeader(status) {
   const provider = status.provider || "未配置";
   const model = status.model || "未选择模型";
   const availability = status.model_available ? "就绪" : "未就绪";
+  state.offline = Boolean(status.offline);
+  state.modelAvailable = Boolean(status.model_available);
   $("header-meta").textContent =
     `${model} · ${provider} · ${status.offline ? "离线" : "在线"} · ${availability} · v${status.server_version || ""}`;
   $("mode-button").textContent = status.offline ? "切换到在线" : "切换到离线";
@@ -289,6 +293,7 @@ async function startTask() {
     await pollTask(result.task_id);
   } catch (error) {
     toast(error.message);
+    if (error.status === 503) setView("models");
   } finally {
     $("run-task").disabled = false;
   }
@@ -433,6 +438,10 @@ async function loadModels() {
   $("models-summary").textContent =
     `后端：${data.provider} · 当前模型：${data.active || "未选择"} · ${data.offline ? "离线" : "在线"}`;
   $("model-error").textContent = data.error || "";
+  $("model-diagnostic").textContent = data.diagnostic || "";
+  $("model-diagnostic").className = data.available ? "muted" : "error";
+  $("model-start-engine").disabled =
+    data.provider !== "ollama" || data.available;
   const select = clear($("model-select"));
   for (const model of data.installed) {
     select.append(h("option", {
@@ -487,6 +496,24 @@ async function loadModels() {
         ? "当前使用 OpenAI-compatible 端点，请在系统设置中配置端点和模型名。"
         : "当前后端不支持在界面内下载模型。",
     }));
+  }
+}
+
+async function startLocalEngine() {
+  $("model-start-engine").disabled = true;
+  $("model-diagnostic").textContent = "正在启动本地 Ollama…";
+  try {
+    const result = await api("/api/models/start-engine", {
+      method: "POST",
+      body: {},
+    });
+    $("model-diagnostic").textContent =
+      `${result.detail || result.name || "启动请求已发送"}${result.diagnostic ? `\n${result.diagnostic}` : ""}`;
+    window.setTimeout(() => loadModels().catch(() => {}), 1200);
+  } catch (error) {
+    $("model-diagnostic").textContent = error.message;
+  } finally {
+    $("model-start-engine").disabled = false;
   }
 }
 
@@ -823,6 +850,22 @@ function editSSHServer(server) {
 async function connectSSH() {
   const id = $("ssh-terminal-server").value;
   if (!id) return toast("请先选择服务器");
+  if (state.offline) {
+    const accepted = window.confirm(
+      "SSH 需要访问远程网络，当前离线隔离模式会阻止连接。\n\n" +
+      "是否暂时切换到在线模式并继续连接？",
+    );
+    if (!accepted) return;
+    try {
+      renderHeader(await api("/api/mode", {
+        method: "POST",
+        body: { offline: false },
+      }));
+      toast("已暂时切换到在线模式");
+    } catch (modeError) {
+      return toast(modeError.message);
+    }
+  }
   try {
     await api(`/api/ssh/servers/${encodeURIComponent(id)}/connect`, {
       method: "POST",
@@ -1188,6 +1231,7 @@ function wireEvents() {
   $("cancel-task").addEventListener("click", cancelCurrentTask);
   $("refresh-tasks").addEventListener("click", () => loadTasks().catch((e) => toast(e.message)));
   $("model-use").addEventListener("click", selectModel);
+  $("model-start-engine").addEventListener("click", startLocalEngine);
   $("model-pull").addEventListener("click", pullModel);
   $("tool-run").addEventListener("click", runTool);
   $("file-list-button").addEventListener("click", () => loadFiles($("file-path").value));

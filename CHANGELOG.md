@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.0.2 — SSH, model response and native UI repair
+
+- Make the SSH connection flow explicit: offline isolation is shown before
+  connecting and requires the user's confirmation before switching online.
+- Accept pasted `ssh://user@host:port`, `user@host` and `host:port` addresses,
+  add private-key file import, and replace opaque socket errors with
+  actionable DNS, refused-port and timeout messages.
+- Stop sending the optional Ollama `think` flag to every model. Retry once with
+  thinking disabled only when a reasoning model returns thinking without a
+  final answer, and check that the selected model is actually installed.
+- Normalise tool-call history for OpenAI-compatible providers, including JSON
+  string arguments and matching `tool_call_id` values.
+- Explain unavailable models in the model centre, add an explicit “start local
+  engine” action, and prevent model-backed tasks from silently failing when
+  no engine is ready. Deterministic calculation still works offline.
+- Add a rollback-journal fallback when SQLite cannot enable WAL, so network and
+  removable filesystems do not prevent NEXUS from starting.
+- Refresh the native Tk interface: consistent dark scrollbars and borders,
+  status chips, clearer panel spacing, semantic step/log colours, higher DPI
+  awareness on Windows, and asynchronous model-list loading.
+
 ## 2.0.1 — Desktop callback and branding fix
 
 - Route background model, SSH and multi-agent UI callbacks through a

@@ -83,7 +83,10 @@ class ModelPicker:
         from tkinter import ttk
 
         from nexus.core.i18n import Translator
-        from nexus.ui.desktop import BG, BG_PANEL, FG, FG_DIM
+        from nexus.ui.desktop import (
+            ACCENT, BG, BG_CARD, BG_PANEL, BORDER, FG, FG_DIM, FONT_UI,
+            WARNING,
+        )
 
         self.app = app
         self.tr = Translator(str(app.config.get("ui.language")))
@@ -102,15 +105,20 @@ class ModelPicker:
         head = tk.Frame(self.top, bg=BG)
         head.pack(fill="x", padx=16, pady=(14, 6))
         tk.Label(head, text=self.tr("picker_heading"), bg=BG, fg=FG,
-                 font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+                 font=(FONT_UI, 13, "bold")).pack(anchor="w")
         self.summary = tk.Label(head, text="", bg=BG, fg=FG_DIM,
-                                justify="left", anchor="w")
+                                justify="left", anchor="w",
+                                font=(FONT_UI, 9))
         self.summary.pack(fill="x", pady=(6, 0))
+        self.engine_notice = tk.Label(
+            head, text="", bg=BG, fg=WARNING, justify="left", anchor="w",
+            font=(FONT_UI, 9, "bold"))
+        self.engine_notice.pack(fill="x", pady=(4, 0))
 
         bar = tk.Frame(self.top, bg=BG)
         bar.pack(fill="x", padx=16, pady=(4, 6))
         tk.Label(bar, text=self.tr("picker_filter"), bg=BG,
-                 fg=FG_DIM).pack(side="left")
+                 fg=FG_DIM, font=(FONT_UI, 9)).pack(side="left")
         self.filter_box = ttk.Combobox(
             bar, state="readonly", width=16,
             values=[self.tr(f"picker_filter_{f}") for f in FILTERS])
@@ -121,12 +129,15 @@ class ModelPicker:
                                    command=self._redetect)
         self.redetect.pack(side="left")
 
-        body = tk.Frame(self.top, bg=BG_PANEL)
+        body = tk.Frame(
+            self.top, bg=BG_CARD, highlightbackground=BORDER,
+            highlightthickness=1, bd=0)
         body.pack(fill="both", expand=True, padx=16, pady=(0, 6))
 
         cols = ("model", "size", "speed", "roles", "status")
-        self.table = ttk.Treeview(body, columns=cols, show="headings",
-                                  selectmode="browse")
+        self.table = ttk.Treeview(
+            body, columns=cols, show="headings", selectmode="browse",
+            style="Plain.Treeview")
         headings = {
             "model": "picker_col_model", "size": "picker_col_size",
             "speed": "picker_col_speed", "roles": "picker_col_roles",
@@ -138,6 +149,7 @@ class ModelPicker:
             self.table.heading(col, text=self.tr(headings[col]))
             self.table.column(col, width=widths[col], anchor="w")
         self.table.tag_configure("too_big", foreground=FG_DIM)
+        self.table.tag_configure("installed", foreground=ACCENT)
         scroll = ttk.Scrollbar(body, orient="vertical",
                               command=self.table.yview)
         self.table.configure(yscrollcommand=scroll.set)
@@ -147,7 +159,8 @@ class ModelPicker:
         self.table.bind("<Double-1>", lambda e: self._choose())
 
         self.detail = tk.Label(self.top, text="", bg=BG, fg=FG_DIM,
-                               justify="left", anchor="w", wraplength=820)
+                               justify="left", anchor="w", wraplength=820,
+                               font=(FONT_UI, 9))
         self.detail.pack(fill="x", padx=16, pady=(0, 6))
 
         actions = tk.Frame(self.top, bg=BG)
@@ -163,22 +176,35 @@ class ModelPicker:
 
     # ------------------------------------------------------------- content
     def _fill(self) -> None:
+        engine_error = ""
         try:
             installed = self.app.models.names()
-        except Exception:
+        except Exception as exc:
             installed = []
+            engine_error = str(exc)
         self._rows = build_options(
             self.hardware, installed, self.tr,
             include_catalog=self.app.models.can_download(),
         )
         self.summary.configure(
             text="\n".join(summary_lines(self.hardware, self._rows, self.tr)))
+        if engine_error:
+            self.engine_notice.configure(
+                text=("本地 Ollama 未就绪，下面仍可查看模型说明；下载前请先"
+                      "安装并启动 Ollama。"))
+        elif not installed:
+            self.engine_notice.configure(
+                text=("Ollama 已运行，但尚未安装模型。请联网下载一个支持工具"
+                      "调用的模型。"))
+        else:
+            self.engine_notice.configure(text="")
         self._render()
 
     def _render(self) -> None:
         self.table.delete(*self.table.get_children())
         for row in visible_rows(self._rows, self._filter):
-            tags = ("too_big",) if row.get("verdict") == "too_big" else ()
+            tags = (("installed",) if row.get("installed") else
+                    ("too_big",) if row.get("verdict") == "too_big" else ())
             self.table.insert("", "end", iid=row["name"],
                               values=row_for(row, self.tr), tags=tags)
         children = self.table.get_children()

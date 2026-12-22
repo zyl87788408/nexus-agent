@@ -10,6 +10,7 @@ canonical ``ToolCall`` objects.
 from __future__ import annotations
 
 import os
+import json
 import urllib.parse
 from typing import Any
 
@@ -186,7 +187,7 @@ class OpenAICompatibleAdapter:
         self._require_remote_credentials()
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": _openai_messages(messages),
             "stream": False,
         }
         if tools:
@@ -203,12 +204,20 @@ class OpenAICompatibleAdapter:
         except net_guard.NetworkFailure as exc:
             raise ModelUnavailable(f"OpenAI-compatible request failed: {exc}"
                                    ) from exc
+        if isinstance(data, dict) and data.get("error"):
+            error = data["error"]
+            if isinstance(error, dict):
+                error = error.get("message") or error
+            raise ModelUnavailable(f"model provider rejected the request: {error}")
         try:
             message = data["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModelUnavailable(
                 f"OpenAI-compatible response has no assistant message: {exc}"
             ) from exc
+        if not isinstance(message, dict):
+            raise ModelUnavailable(
+                "OpenAI-compatible response message is not an object")
         calls = []
         for raw in message.get("tool_calls") or []:
             call = parse_tool_call(raw)
@@ -222,3 +231,87 @@ class OpenAICompatibleAdapter:
             model=str(data.get("model") or self.model),
             raw=data,
         )
+
+
+def _openai_messages(
+    messages: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Convert NEXUS's canonical history to OpenAI's strict tool wire shape.
+
+    NEXUS uses Ollama's ``tool_name`` field and lets tool-call arguments stay
+    objects. OpenAI-compatible servers require a JSON string and a matching
+    ``tool_call_id`` on every tool result. Sending the internal shape made a
+    model that successfully requested a tool fail before it could answer.
+    """
+    cleaned: list[dict[str, Any]] = []
+    pending: list[tuple[str, str]] = []
+    sequence = 0
+    seen_ids: set[str] = set()
+
+    for raw in messages:
+        if not isinstance(raw, dict):
+            continue
+        message = dict(raw)
+        role = str(message.get("role") or "")
+
+        if role == "assistant" and message.get("tool_calls"):
+            calls: list[dict[str, Any]] = []
+            pending = []
+            for raw_call in message.get("tool_calls") or []:
+                if not isinstance(raw_call, dict):
+                    continue
+                function = raw_call.get("function")
+                if not isinstance(function, dict):
+                    function = {}
+                name = str(function.get("name") or raw_call.get("name") or "")
+                if not name:
+                    continue
+                sequence += 1
+                raw_id = str(raw_call.get("id") or "").strip()
+                call_id = raw_id or f"call_{sequence}"
+                if call_id in seen_ids:
+                    call_id = f"{call_id}_{sequence}"
+                seen_ids.add(call_id)
+                arguments = function.get(
+                    "arguments", raw_call.get("arguments", {}))
+                if not isinstance(arguments, str):
+                    arguments = json.dumps(
+                        arguments, ensure_ascii=False, separators=(",", ":"))
+                calls.append({
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": arguments},
+                })
+                pending.append((name, call_id))
+            message = {
+                "role": "assistant",
+                "content": _content_text(message.get("content")),
+                "tool_calls": calls,
+            }
+        elif role == "tool":
+            tool_name = str(message.get("tool_name") or message.get("name") or "")
+            tool_id = str(message.get("tool_call_id") or "").strip()
+            if not tool_id and pending:
+                match_index = next(
+                    (index for index, (name, _cid) in enumerate(pending)
+                     if not tool_name or name == tool_name),
+                    0,
+                )
+                _name, tool_id = pending.pop(match_index)
+            if not tool_id:
+                tool_id = f"call_{sequence or 1}"
+            message = {
+                "role": "tool",
+                "tool_call_id": tool_id,
+                "content": str(message.get("content") or ""),
+            }
+        else:
+            # Keep only standard chat fields. Internal bookkeeping fields are
+            # rejected by some otherwise OpenAI-compatible providers.
+            allowed = {"role", "content", "name", "tool_calls", "tool_call_id"}
+            message = {key: value for key, value in message.items()
+                       if key in allowed}
+            if "content" in message and not isinstance(message["content"], str):
+                message["content"] = _content_text(message["content"])
+        cleaned.append(message)
+    return cleaned

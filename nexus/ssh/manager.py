@@ -16,10 +16,12 @@ import os
 import posixpath
 import re
 import secrets
+import socket
 import stat
 import tempfile
 import threading
 import time
+import urllib.parse
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -95,6 +97,86 @@ _HIGH_RISK = re.compile(
 def _fingerprint(key: Any) -> str:
     digest = hashlib.sha256(key.asbytes()).digest()
     return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+
+
+def _normalise_target(
+    host_value: Any,
+    port_value: Any,
+    username_value: Any,
+) -> tuple[str, int, str]:
+    """Accept the forms users copy from terminals and SSH configs.
+
+    ``ssh://root@host:2222``, ``root@host`` and ``host:2222`` are all common
+    pastes into the desktop form. Treating them as literal DNS names produced
+    an opaque connect failure even though the separate username/port fields
+    already existed.
+    """
+    raw = str(host_value or "").strip()
+    username = str(username_value or "").strip()
+    if _CONTROL.search(raw):
+        raise ValueError("invalid SSH host")
+    try:
+        port = int(port_value or 22)
+    except (TypeError, ValueError):
+        raise ValueError("SSH port must be an integer") from None
+    if not raw:
+        return "", port, username
+
+    # A bare IPv6 address contains multiple colons and is not a user@host
+    # value, so wrapping it in a URL would misparse it.
+    looks_like_ipv6 = (
+        raw.count(":") >= 2
+        and "://" not in raw
+        and "@" not in raw
+        and not raw.startswith("[")
+    )
+    if looks_like_ipv6:
+        host = raw
+    else:
+        if "://" in raw and not raw.lower().startswith("ssh://"):
+            raise ValueError("SSH host must not include a non-ssh URL scheme")
+        candidate = raw if "://" in raw else "ssh://" + raw
+        try:
+            parsed = urllib.parse.urlsplit(candidate)
+            parsed_port = parsed.port
+        except ValueError as exc:
+            raise ValueError(f"invalid SSH address: {exc}") from exc
+        if parsed.scheme.lower() != "ssh":
+            raise ValueError("SSH address must use the ssh:// scheme")
+        if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            raise ValueError("SSH host field must not contain a path, query or fragment")
+        if parsed.password is not None:
+            raise ValueError(
+                "do not put the password in the address; use the secret field")
+        host = parsed.hostname or ""
+        if parsed_port is not None:
+            port = parsed_port
+        if not username and parsed.username:
+            username = urllib.parse.unquote(parsed.username)
+
+    if not host or _CONTROL.search(host) or len(host) > 255:
+        raise ValueError("invalid SSH host")
+    if not username or _CONTROL.search(username) or len(username) > 128:
+        raise ValueError("invalid SSH username")
+    if not 1 <= port <= 65535:
+        raise ValueError("SSH port must be between 1 and 65535")
+    return host, port, username
+
+
+def _connection_message(host: str, port: int, exc: Exception) -> str:
+    detail = str(exc).strip() or type(exc).__name__
+    lower = detail.lower()
+    if isinstance(exc, socket.gaierror) or "getaddrinfo" in lower:
+        return f"cannot resolve SSH host {host!r}; check the address and DNS"
+    if ("connection refused" in lower or "unable to connect to port" in lower
+            or "actively refused" in lower):
+        return (f"SSH connection refused by {host}:{port}; check that sshd "
+                "is running, the port is correct, and the firewall allows it")
+    if ("timed out" in lower or "timeout" in lower
+            or isinstance(exc, (TimeoutError, socket.timeout))):
+        return (f"SSH connection to {host}:{port} timed out; check the "
+                "network, VPN, security group and server firewall")
+    return f"cannot connect to {host}:{port}: {detail}"
 
 
 class _PinnedKeyPolicy(paramiko.MissingHostKeyPolicy if paramiko else object):
@@ -295,20 +377,13 @@ class SSHManager:
 
     def _validated(self, value: dict[str, Any],
                    existing: _Server | None = None) -> _Server:
-        host = str(value.get("host") if existing is None
-                   else value.get("host", existing.host)).strip()
-        username = str(value.get("username") if existing is None
-                       else value.get("username", existing.username)).strip()
-        if not host or _CONTROL.search(host) or len(host) > 255:
-            raise ValueError("invalid SSH host")
-        if not username or _CONTROL.search(username) or len(username) > 128:
-            raise ValueError("invalid SSH username")
-        try:
-            port = int(value.get("port", existing.port if existing else 22))
-        except (TypeError, ValueError):
-            raise ValueError("SSH port must be an integer") from None
-        if not 1 <= port <= 65535:
-            raise ValueError("SSH port must be between 1 and 65535")
+        host, port, username = _normalise_target(
+            value.get("host") if existing is None
+            else value.get("host", existing.host),
+            value.get("port", existing.port if existing else 22),
+            value.get("username") if existing is None
+            else value.get("username", existing.username),
+        )
         auth_type = str(value.get("auth_type",
                                   existing.auth_type if existing else "password"))
         if auth_type not in {"password", "key"}:
@@ -463,7 +538,7 @@ class SSHManager:
         except Exception as exc:
             client.close()
             raise SSHConnectionError(
-                f"cannot connect to {server.host}:{server.port}: {exc}"
+                _connection_message(server.host, server.port, exc)
             ) from exc
 
         if expected and not server.host_key_fingerprint:

@@ -10,7 +10,11 @@ from nexus.model.adapter import ModelError, ToolCall
 
 def parse_tool_call(raw: dict[str, Any]) -> ToolCall | None:
     """Normalise OpenAI/Ollama function-call shapes into one ToolCall."""
+    if not isinstance(raw, dict):
+        return None
     function = raw.get("function") or {}
+    if not isinstance(function, dict):
+        function = {}
     name = function.get("name") or raw.get("name") or ""
     if not name:
         return None

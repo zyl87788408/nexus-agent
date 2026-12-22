@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from nexus.memory import store as store_module
 from nexus.memory.store import Store
 
 
@@ -139,3 +140,41 @@ def test_database_survives_reopen_after_writes(tmp_path):
     assert s2.load_checkpoint("t") == {"progress": 5}
     assert s2.unfinished_tasks()[0]["id"] == "t"
     s2.close()
+
+
+def test_store_falls_back_when_wal_is_unavailable(tmp_path, monkeypatch):
+    """Network/removable filesystems may reject WAL with an I/O error."""
+    real_connect = store_module.sqlite3.connect
+
+    class RejectWal:
+        def __init__(self, inner):
+            object.__setattr__(self, "_inner", inner)
+            object.__setattr__(self, "_failed", False)
+
+        def execute(self, sql, *args, **kwargs):
+            if ("JOURNAL_MODE=WAL" in sql.upper()
+                    and not self._failed):
+                self._failed = True
+                raise store_module.sqlite3.OperationalError("disk I/O error")
+            return self._inner.execute(sql, *args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def __setattr__(self, name, value):
+            if name.startswith("_"):
+                object.__setattr__(self, name, value)
+            else:
+                setattr(self._inner, name, value)
+
+    monkeypatch.setattr(
+        store_module.sqlite3, "connect",
+        lambda *args, **kwargs: RejectWal(real_connect(*args, **kwargs)),
+    )
+    saved = Store(tmp_path / "rollback.db")
+    try:
+        saved.add_memory("still persisted")
+        assert saved.journal_mode == "delete"
+        assert saved.search_memory("persisted")
+    finally:
+        saved.close()

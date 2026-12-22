@@ -19,10 +19,20 @@ tk = pytest.importorskip("tkinter", reason="tkinter is not installed")
 class QuietAdapter:
     """Reports itself ready and never produces a turn."""
 
+    name = "quiet"
     model = "quiet"
 
     def available(self) -> bool:
         return True
+
+    def list_models(self):
+        return []
+
+    def supports_tools(self, model):
+        return True
+
+    def unload(self, model):
+        return False
 
     def chat(self, messages, tools=None, temperature=0.0):
         from nexus.model.adapter import ChatReply
@@ -36,14 +46,14 @@ def _display_available() -> bool:
     return bool(os.environ.get("NEXUS_TEST_HEADLESS"))
 
 
-def _make_window(tmp_path, language="en"):
+def _make_window(tmp_path, language="en", adapter=None):
     from nexus.core.app import App
     from nexus.core.config import Config
     from nexus.ui import desktop
 
     cfg = Config(tmp_path / "nexus.json")
     cfg.set("ui.language", language)
-    app = App(root=tmp_path, config=cfg, adapter=QuietAdapter())
+    app = App(root=tmp_path, config=cfg, adapter=adapter or QuietAdapter())
     return app, desktop.NexusWindow(app)
 
 
@@ -77,6 +87,9 @@ def test_window_builds_with_all_widgets(window):
         "workbench", "team", "tasks", "models", "tools", "files",
         "ssh", "settings", "logs",
     }
+    assert win.mode_chip.cget("text")
+    assert win.engine_chip.cget("text")
+    assert win.model_chip.cget("text")
 
 
 def test_native_navigation_switches_views(window):
@@ -141,6 +154,96 @@ def test_offline_toggle_updates_the_button(window):
     win.root.update()
     assert win.vm.offline is before
     assert win.offline_btn.cget("text")
+
+
+def test_model_center_exposes_diagnostics_and_start_engine_control(window):
+    _, win = window
+    win._show_view("models")
+    win.root.update()
+    assert win.start_engine_btn.cget("text") == "启动本地引擎"
+    assert win.models_diagnostic.cget("text")
+
+
+def test_ssh_view_explains_that_offline_mode_blocks_connections(window):
+    _, win = window
+    win._show_view("ssh")
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        win.root.update()
+        win._drain_ui_callbacks()
+        if win.ssh_offline_banner.winfo_ismapped():
+            break
+        time.sleep(0.02)
+    assert "离线" in win.ssh_offline_text.cget("text")
+    assert win.ssh_offline_banner.winfo_ismapped()
+
+
+def test_ssh_connect_asks_before_leaving_offline_mode(window, monkeypatch):
+    app, win = window
+    asked = []
+    monkeypatch.setattr(
+        win, "_ask", lambda question: asked.append(question) or True)
+    monkeypatch.setattr(
+        app.ssh, "connect",
+        lambda server_id, trust_fingerprint=None: {
+            "server_id": server_id,
+            "connected": True,
+            "host_key_fingerprint": "SHA256:test",
+        },
+    )
+    win._ssh_selected_id = "server-1"
+    assert win.vm.offline is True
+    win._connect_ssh()
+    assert asked and "在线模式" in asked[0]
+    assert win.vm.offline is False
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        win.root.update()
+        win._drain_ui_callbacks()
+        if "已连接" in win.ssh_summary.cget("text"):
+            break
+        time.sleep(0.02)
+    assert "已连接" in win.ssh_summary.cget("text")
+
+
+def test_starting_with_unavailable_model_routes_to_model_center(
+        tmp_path, monkeypatch):
+    import time as _time
+
+    from nexus.model.adapter import ModelUnavailable
+    from nexus.ui import desktop
+
+    class OfflineAdapter(QuietAdapter):
+        def available(self):
+            return False
+
+        def list_models(self):
+            raise ModelUnavailable("ollama is not running")
+
+    if not _display_available():
+        pytest.skip("no display available for Tk")
+    try:
+        app, win = _make_window(
+            tmp_path / "offline-model", adapter=OfflineAdapter())
+    except tk.TclError as exc:
+        pytest.skip(f"cannot open a Tk window: {exc}")
+    win.root.update()
+    try:
+        win.goal_entry.insert("1.0", "你好")
+        win.root.update()
+        win._start()
+        deadline = _time.time() + 5
+        while _time.time() < deadline:
+            win.root.update()
+            win._drain_ui_callbacks()
+            if win.views["models"].winfo_ismapped():
+                break
+            _time.sleep(0.02)
+        assert win.views["models"].winfo_ismapped()
+        assert any("无法开始" in line for line in win.vm.log)
+    finally:
+        win.shutdown()
+        app.close()
 
 
 def test_typing_a_goal_enables_the_run_button(window):
@@ -213,7 +316,7 @@ def test_the_header_stops_claiming_the_engine_is_offline_once_it_is_up(
     monkeypatch.setattr(app, "state", state_with_engine_up)
     win.vm.engine_ready = False
     win._refresh_header()
-    assert "engine offline" in win.header.cget("text")
+    assert "engine offline" in win.engine_chip.cget("text")
 
     win._start_engine_probe()
     deadline = time.time() + 10
@@ -224,7 +327,7 @@ def test_the_header_stops_claiming_the_engine_is_offline_once_it_is_up(
         win.root.update()
         time.sleep(0.02)
     assert win.vm.engine_ready is True
-    assert "engine offline" not in win.header.cget("text")
+    assert "engine offline" not in win.engine_chip.cget("text")
     assert desktop.ENGINE_CHECK_MS >= 1000
 
 

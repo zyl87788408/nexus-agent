@@ -167,6 +167,56 @@ class App:
         self._availability_cache = (now, value)
         return value
 
+    def model_diagnostic(self) -> str:
+        """Explain why a goal that needs a model cannot run right now.
+
+        The UI calls this only when the user opens the model centre or starts
+        a model-backed task. Polling this path would repeatedly hit the local
+        engine, so it is deliberately separate from :meth:`model_available`.
+        """
+        if self.model_available():
+            return ""
+        provider = getattr(self.adapter, "name", "")
+        if provider == "openai":
+            base_url = str(getattr(self.adapter, "base_url", ""))
+            if self.offline and not net_guard.is_loopback(
+                    base_url, resolve=False):
+                return ("当前为离线模式，云端模型不会连接。需要云模型时请先切换"
+                        "到在线模式；NEXUS 不会自动联网。")
+            key_name = getattr(self.adapter, "api_key_env", "")
+            if key_name and not getattr(self.adapter, "api_key", ""):
+                return f"没有设置 API Key 环境变量 {key_name}。"
+            return ("OpenAI-compatible 服务不可达，或当前选择的模型不在服务"
+                    "返回的模型列表中。")
+
+        try:
+            installed = self.adapter.list_models()
+        except Exception as exc:
+            return ("本地 Ollama 引擎未启动或不可达。请先安装并启动 Ollama，"
+                    f"然后点击“启动本地引擎”。详情：{exc}")
+        names = [item.name for item in installed]
+        if not names:
+            return ("Ollama 已运行，但还没有本地模型。请先联网，在终端运行"
+                    " `ollama pull qwen2.5:0.5b`，再回到模型中心选择它。")
+        selected = self.models.active()
+        if not selected:
+            return "尚未选择模型。请从模型中心选择一个已安装且支持工具的模型。"
+        if selected not in names:
+            return (f"配置的模型 {selected} 未安装。请从模型中心选择已安装模型，"
+                    "或先用 Ollama 下载该模型。")
+        return "模型引擎暂时不可用，请稍后重试。"
+
+    def start_model_engine(self) -> dict[str, Any]:
+        """Start an installed Ollama in the background on explicit request."""
+        if getattr(self.adapter, "name", "") != "ollama":
+            raise ModelUnavailable(
+                "only the local Ollama engine can be started from NEXUS")
+        from nexus.packaging.installer import launch_engine
+
+        result = launch_engine()
+        self._availability_cache = (0.0, False)
+        return result.to_dict()
+
     def _apply_scopes(self) -> None:
         """Derive the whole grant set from settings, in one place.
 

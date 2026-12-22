@@ -10,7 +10,7 @@ import time
 import pytest
 
 from nexus.core.app import App
-from nexus.model.adapter import ChatReply
+from nexus.model.adapter import ChatReply, ModelUnavailable
 from nexus.security.policy import Scope
 from nexus.tools.registry import ToolSpec
 from nexus.ui.web import create_server
@@ -116,6 +116,54 @@ def test_chat_task_through_real_web_task_runner(web):
     assert record["summary"] == "我是 NEXUS。"
     assert record["steps"] == []
     assert web["adapter"].calls[-1]["tools"] is None
+
+
+def test_unavailable_model_is_explained_while_math_stays_usable(web, monkeypatch):
+    def unavailable():
+        return False
+
+    def no_models():
+        raise ModelUnavailable("ollama is not running")
+
+    monkeypatch.setattr(web["adapter"], "available", unavailable)
+    monkeypatch.setattr(web["adapter"], "list_models", no_models)
+    web["app"]._availability_cache = (0.0, False)
+
+    status, _headers, body = request(
+        web, "POST", "/api/tasks", {"goal": "你好"})
+    assert status == 503
+    assert "Ollama" in body["error"]
+
+    status, _headers, body = request(
+        web, "POST", "/api/tasks", {"goal": "127×38"})
+    assert status == 202
+    task_id = body["task_id"]
+    record = None
+    for _ in range(100):
+        _code, _headers, record = request(
+            web, "GET", f"/api/tasks/{task_id}")
+        if record["status"] not in {"running", "interrupted"}:
+            break
+        time.sleep(0.02)
+    assert record["status"] == "completed"
+    assert record["summary"] == "4826"
+
+
+def test_model_engine_start_endpoint_is_real_and_reports_diagnostic(web, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        web["app"], "start_model_engine",
+        lambda: calls.append(True) or {
+            "ok": True, "name": "start engine",
+            "detail": "launched in the background",
+        },
+    )
+    monkeypatch.setattr(web["app"], "model_diagnostic", lambda: "")
+    status, _headers, body = request(
+        web, "POST", "/api/models/start-engine", {})
+    assert status == 200
+    assert body["ok"] is True
+    assert calls == [True]
 
 
 def test_file_management_and_calculate_tool_are_real(web):

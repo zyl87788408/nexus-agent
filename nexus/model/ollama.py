@@ -49,10 +49,21 @@ class OllamaAdapter:
     # ------------------------------------------------------------- discovery
     def available(self) -> bool:
         try:
-            net_guard.request(f"{self.host}/api/tags", timeout=5, as_json=True)
-            return True
+            data = net_guard.request(
+                f"{self.host}/api/tags", timeout=5, as_json=True)
         except (net_guard.NetworkFailure, net_guard.NetworkBlocked):
             return False
+        names = {
+            item.get("name") or item.get("model")
+            for item in (data.get("models") or [])
+            if isinstance(item, dict)
+        }
+        # "Engine reachable" is not enough: a configured model that is not
+        # installed cannot answer any prompt. Reporting ready here used to
+        # leave the UI claiming success until every task failed at chat time.
+        if self.model:
+            return self.model in names
+        return bool(names)
 
     def list_models(self) -> list[ModelInfo]:
         try:
@@ -112,11 +123,6 @@ class OllamaAdapter:
             "model": self.model,
             "messages": [_clean_message(m) for m in messages],
             "stream": False,
-            # NEXUS does not display or use a hidden reasoning trace. Some
-            # thinking models return an empty assistant message when thinking
-            # is combined with tool definitions; disabling it also avoids
-            # wasting local compute and context on an unused trace.
-            "think": False,
         }
         options: dict[str, Any] = {}
         if temperature is not None:
@@ -128,6 +134,54 @@ class OllamaAdapter:
         if tools:
             payload["tools"] = tools
 
+        data = self._post_chat(payload)
+        message = _message_of(data)
+        calls = [
+            call for call in (
+                _parse_call(item)
+                for item in (message.get("tool_calls") or [])
+                if isinstance(item, dict)
+            ) if call is not None
+        ]
+        content = _content_text(message.get("content"))
+
+        # Older Ollama versions reject the optional ``think`` field on models
+        # that do not support reasoning. Send only the common contract first,
+        # then retry reasoning-only models with thinking disabled.
+        if (not content and not calls
+                and _content_text(message.get("thinking"))):
+            fallback = dict(payload)
+            fallback["think"] = False
+            try:
+                retry_data = self._post_chat(fallback)
+            except net_guard.NetworkBlocked:
+                raise
+            except ModelUnavailable:
+                retry_data = None
+            if retry_data is not None:
+                retry_message = _message_of(retry_data)
+                retry_calls = [
+                    call for call in (
+                        _parse_call(item)
+                        for item in (retry_message.get("tool_calls") or [])
+                        if isinstance(item, dict)
+                    ) if call is not None
+                ]
+                retry_content = _content_text(retry_message.get("content"))
+                if retry_content or retry_calls:
+                    data = retry_data
+                    message = retry_message
+                    calls = retry_calls
+                    content = retry_content
+
+        return ChatReply(
+            content=content,
+            tool_calls=calls,
+            model=data.get("model") or self.model,
+            raw=data,
+        )
+
+    def _post_chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             data = net_guard.request(
                 f"{self.host}/api/chat",
@@ -140,15 +194,13 @@ class OllamaAdapter:
             raise
         except net_guard.NetworkFailure as exc:
             raise ModelUnavailable(f"Ollama request failed: {exc}") from exc
-
-        message = (data or {}).get("message") or {}
-        calls = [_parse_call(c) for c in message.get("tool_calls") or []]
-        return ChatReply(
-            content=(message.get("content") or "").strip(),
-            tool_calls=[c for c in calls if c is not None],
-            model=data.get("model") or self.model,
-            raw=data,
-        )
+        if not isinstance(data, dict):
+            raise ModelUnavailable(
+                "Ollama returned a non-object response for /api/chat")
+        error = data.get("error")
+        if error:
+            raise ModelUnavailable(f"Ollama rejected the request: {error}")
+        return data
 
     def unload(self, model: str) -> bool:
         """Ask Ollama to drop the model from memory (keep_alive=0).
@@ -220,6 +272,24 @@ def _clean_message(message: dict[str, Any]) -> dict[str, Any]:
     if "content" not in clean:
         clean["content"] = ""
     return clean
+
+
+def _content_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        return "".join(
+            str(item.get("text") or "") if isinstance(item, dict) else str(item)
+            for item in value
+        ).strip()
+    return ""
+
+
+def _message_of(data: dict[str, Any]) -> dict[str, Any]:
+    message = data.get("message")
+    if not isinstance(message, dict):
+        raise ModelUnavailable("Ollama response did not include an assistant message")
+    return message
 
 
 def _parse_call(raw: dict[str, Any]):

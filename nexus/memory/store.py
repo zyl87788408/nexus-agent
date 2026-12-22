@@ -71,7 +71,22 @@ class Store:
         self._conn = sqlite3.connect(str(self.path), timeout=10,
                                      check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL")
+        # WAL gives crash-safe checkpoints, but some network, removable and
+        # constrained filesystems reject it with "disk I/O error". Falling
+        # back to the standard rollback journal keeps NEXUS usable instead of
+        # aborting before the window can even open.
+        self.journal_mode = "delete"
+        try:
+            row = self._conn.execute("PRAGMA journal_mode=WAL").fetchone()
+            self.journal_mode = str(row[0] if row else "").lower() or "wal"
+        except sqlite3.OperationalError:
+            try:
+                self._conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+            except sqlite3.OperationalError as exc:
+                self._conn.close()
+                raise sqlite3.OperationalError(
+                    f"cannot initialise NEXUS database at {self.path}: {exc}"
+                ) from exc
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.executescript(SCHEMA)
         self._conn.commit()

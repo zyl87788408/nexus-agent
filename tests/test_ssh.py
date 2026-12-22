@@ -322,8 +322,30 @@ def test_private_key_auth_and_symlink_escape_protection(tmp_path, ssh_server):
 def test_offline_mode_refuses_ssh_before_host_key_exchange(tmp_path, ssh_server):
     manager = SSHManager(tmp_path / "ssh", offline_check=lambda: True)
     saved = _save_password_server(manager, ssh_server)
-    with pytest.raises(net_guard.NetworkBlocked):
+    with pytest.raises(net_guard.NetworkBlocked, match="switch to online"):
         manager.connect(saved["id"])
+
+
+def test_pasted_ssh_url_is_normalised_and_connects(tmp_path, ssh_server):
+    manager = _password_manager(tmp_path)
+    saved = manager.save_server({
+        "host": f"ssh://tester@127.0.0.1:{ssh_server.port}/",
+        "port": 22,
+        "username": "",
+        "auth_type": "password",
+        "secret": "secret-pass",
+        "remote_root": "/",
+    })
+    assert saved["host"] == "127.0.0.1"
+    assert saved["port"] == ssh_server.port
+    assert saved["username"] == "tester"
+
+    connected = manager.connect(
+        saved["id"], trust_fingerprint=ssh_server.fingerprint())
+    assert connected["connected"] is True
+    assert "ran:echo pasted" in manager.exec_user(
+        saved["id"], "echo pasted")["stdout"]
+    manager.disconnect_all()
 
 
 def test_app_registers_agent_ssh_tool_with_least_privilege(tmp_path, ssh_server):
