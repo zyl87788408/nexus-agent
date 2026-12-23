@@ -918,7 +918,8 @@ class SSHManager:
         )
         if timed_out:
             raise SSHCommandError(
-                f"command exceeded {timeout:g}s timeout on {server.name!r}")
+                f"SSH session exists, but the remote command did not return "
+                f"within {timeout:g}s on {server.name!r}")
         return result
 
     # ---------------------------------------------------------- remote files

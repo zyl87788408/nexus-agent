@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.5 — Reliable SSH connection checks
+
+- Route natural-language SSH connection questions, including Chinese wording
+  without spaces and English status checks, directly to the read-only
+  `ssh_status` tool. The model is not asked to guess whether a server is
+  connected or to run a shell command just to answer.
+- Keep conceptual questions such as “explain how a server connection works”
+  in ordinary chat, and preserve explicit remote command execution.
+- Report a command timeout as a live SSH session whose remote command did not
+  return, instead of misleadingly saying the server cannot be reached.
+- Add regression coverage for connected and disconnected routing, real
+  Paramiko command timeouts, and the full App/SSH/Agent question path.
+
 ## 2.0.4 — Verified SSH Agent execution
 
 - Add deterministic, read-only SSH status and path lookup tools. Queries such

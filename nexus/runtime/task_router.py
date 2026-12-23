@@ -270,6 +270,41 @@ _SSH_CONTEXT = re.compile(
     r"(?:ssh|远程|服务器|主机|已连接|当前连接|这台机器|远端|remote|server)",
     re.I,
 )
+_REMOTE_CONNECTION_TARGET = re.compile(
+    r"(?:(?<![A-Za-z0-9])ssh(?![A-Za-z0-9])|"
+    r"远程(?:服务器|主机|机器)?|服务器|主机|"
+    r"\bservers?\b|\bremote\s+(?:server|host|machine)\b)",
+    re.I,
+)
+_REMOTE_CONNECTION_STATE = re.compile(
+    r"(?:连上|连不上|连接(?:上|不上|状态|情况|正常|异常|失败)?|"
+    r"连通|在线|离线|能用|不能用|可用|不可用|"
+    r"\b(?:connected|disconnected|online|offline|reachable|unreachable|"
+    r"available|unavailable|working|connect|connectivity|"
+    r"connection(?:\s+(?:status|state|health))?)\b)",
+    re.I,
+)
+_REMOTE_CONNECTION_QUESTION = re.compile(
+    r"(?:有没有|是否|能不能|可不可以|通不通|正常|怎么样|如何|为什么|"
+    r"为啥|吗|么|了没|没有|状态|检查|查看|看看|确认|测试|告诉我|"
+    r"\b(?:check|verify|test|show|status|state|is|can|working)\b)",
+    re.I,
+)
+_REMOTE_CONNECTION_FAILURE = re.compile(
+    r"(?:连不上|连接不上|不可用|不能用|离线|"
+    r"\b(?:disconnected|unreachable|unavailable|failed)\b)",
+    re.I,
+)
+_CURRENT_CONNECTION_STATUS = re.compile(
+    r"(?:当前|现在|目前).{0,6}(?:ssh\s*)?"
+    r"(?:连接状态|连接情况|连接上了吗|连上了吗|有没有连上|是否连上)",
+    re.I,
+)
+_SSH_KNOWLEDGE_INTENT = re.compile(
+    r"(?:是什么|什么是|原理|怎么工作|如何工作|工作方式|区别|含义|"
+    r"解释|科普|\bwhat\s+is\b|\bhow\s+does\b|\bexplain\b)",
+    re.I,
+)
 _SSH_ACTIVE_CONTEXT = re.compile(
     r"(?:当前|现在|这台|已连接|它上面|连接的服务|connected)",
     re.I,
@@ -352,13 +387,22 @@ def _has_shell_intent(text: str) -> bool:
 
 
 def _has_ssh_intent(text: str) -> bool:
+    if _SSH_KNOWLEDGE_INTENT.search(text):
+        return False
     return bool(_SSH_INTENT.search(text))
 
 
 def _has_remote_status_intent(text: str, *, remote_ready: bool) -> bool:
-    if not _SSH_SYSTEM_TERM.search(text):
-        return False
     if _SSH_EXPLICIT_COMMAND.search(text):
+        return False
+    if _CURRENT_CONNECTION_STATUS.search(text):
+        return True
+    if _REMOTE_CONNECTION_TARGET.search(text):
+        if (_REMOTE_CONNECTION_STATE.search(text)
+                and (_REMOTE_CONNECTION_QUESTION.search(text)
+                     or _REMOTE_CONNECTION_FAILURE.search(text))):
+            return True
+    if not _SSH_SYSTEM_TERM.search(text):
         return False
     if _SSH_CONTEXT.search(text) or _SSH_ACTIVE_CONTEXT.search(text):
         return True

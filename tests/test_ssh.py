@@ -23,6 +23,7 @@ from nexus.ssh.manager import (
     HostKeyMismatch,
     HostKeyUnverified,
     RemotePolicyError,
+    SSHCommandError,
     SSHManager,
 )
 
@@ -120,6 +121,8 @@ class _ServerInterface(paramiko.ServerInterface):
 
     def check_channel_exec_request(self, channel, command):
         text = command.decode("utf-8", "replace")
+        if text == "echo __hang__":
+            return True
 
         def reply():
             # Let the transport send the exec-success response before the
@@ -292,6 +295,53 @@ def test_password_auth_command_policy_and_sftp(tmp_path, ssh_server):
         assert size == len(b"from-browser")
         assert stream.read() == b"from-browser"
     manager.disconnect_all()
+
+
+def test_command_timeout_reports_the_live_ssh_session(tmp_path, ssh_server):
+    manager = _password_manager(tmp_path)
+    saved = _save_password_server(manager, ssh_server)
+    manager.connect(saved["id"], trust_fingerprint=ssh_server.fingerprint())
+
+    with pytest.raises(SSHCommandError, match="SSH session exists") as exc:
+        manager.exec_user(saved["id"], "echo __hang__", timeout=0.1)
+
+    assert "did not return within 0.1s" in str(exc.value)
+    # A timed-out remote command must not destroy a still-valid transport.
+    after = manager.exec_user(saved["id"], "echo still-connected")
+    assert "ran:echo still-connected" in after["stdout"]
+    manager.disconnect_all()
+
+
+def test_connection_question_uses_real_ssh_without_a_model(
+        tmp_path, ssh_server):
+    from nexus.core.app import App
+
+    app = App(root=tmp_path / "connection-app")
+    app.set_offline(False)
+    try:
+        saved = app.ssh.save_server({
+            "host": "127.0.0.1",
+            "port": ssh_server.port,
+            "username": "tester",
+            "auth_type": "password",
+            "secret": "secret-pass",
+            "remote_root": "/",
+            "agent_enabled": True,
+            "allowed_commands": ["uptime"],
+        })
+        app.ssh.connect(
+            saved["id"], trust_fingerprint=ssh_server.fingerprint())
+        app.refresh_ssh_permissions()
+
+        result = app._loop().run("你好 看看有没有连上我的服务器")
+
+        assert result.status == "finished"
+        assert result.route == "ssh_status"
+        assert result.diagnostics["model_invoked"] is False
+        assert [step.tool for step in result.steps] == ["ssh_status"]
+        assert "实际执行只读状态查询" in result.summary
+    finally:
+        app.close()
 
 
 def test_agent_can_use_the_only_connected_server_without_an_id(

@@ -40,6 +40,7 @@ from nexus.tools.sandbox import Sandbox
         ("你叫什么", MODE_CHAT),
         ("你好吗", MODE_CHAT),
         ("what is a file?", MODE_CHAT),
+        ("解释一下服务器连接原理", MODE_CHAT),
         ("2026-12-19", MODE_CHAT),
         ("127×38", MODE_CALCULATE),
         ("请计算 127 × 38 等于多少", MODE_CALCULATE),
@@ -228,6 +229,41 @@ def test_remote_status_and_path_queries_are_deterministic_and_narrow():
         remote_ready=False).mode not in (MODE_SSH_FIND, MODE_SSH_STATUS)
 
 
+@pytest.mark.parametrize(
+    "goal",
+    [
+        "你好 看看有没有连上我的服务器",
+        "看看有没有连上我的服务器",
+        "帮我看看服务器连上了吗",
+        "服务器连接正常吗",
+        "告诉我 SSH 连上没有",
+        "检查一下 SSH 连接状态",
+        "测试 SSH 连接",
+        "SSH 还能用吗",
+        "当前连接状态怎么样",
+        "查看当前连接的服务器的状态",
+        "看看服务器有没有连上",
+        "check if ssh is connected",
+        "is the server connected",
+        "show ssh connection status",
+        "SSH连接了没",
+        "can you connect to the server",
+        "please verify remote host connectivity",
+    ],
+)
+@pytest.mark.parametrize("remote_ready", [False, True])
+def test_ssh_connection_questions_use_the_fixed_status_tool(
+        goal, remote_ready):
+    tools = [
+        "ssh_exec", "ssh_status", "ssh_find_path",
+        "calculate", "finish", "read_file",
+    ]
+    route = route_goal(goal, tools, remote_ready=remote_ready)
+
+    assert route.mode == MODE_SSH_STATUS
+    assert route.tools == ("ssh_status",)
+
+
 def test_generic_ssh_route_never_exposes_calculate_or_file_tools():
     tools = [
         "ssh_exec", "ssh_status", "ssh_find_path",
@@ -269,6 +305,64 @@ def test_status_query_executes_real_tool_without_a_model_turn(tmp_path):
     assert adapter.calls == []
     assert "load 0.12" in result.summary
     assert "100%" not in result.summary
+    assert [step.tool for step in result.steps] == ["ssh_status"]
+
+
+def test_connection_question_runs_status_without_a_model_turn(tmp_path):
+    adapter = RecordingAdapter("qwen-test", [])
+    sandbox = Sandbox(tmp_path / "ws")
+    registry = build_registry(
+        sandbox, permissions=Permissions({Scope.READ, Scope.NETWORK}))
+    registry.register(ToolSpec(
+        name="ssh_status",
+        description="test status",
+        scope=Scope.NETWORK,
+        handler=lambda server_id="": {
+            "server_id": server_id or "one",
+            "exit_status": 0,
+            "summary": "SSH 会话在线，远端 HOST 为 nexus-test",
+        },
+    ))
+    loop = AgentLoop(
+        adapter, registry, task_router=TaskRouter(remote_ready=lambda: True))
+
+    result = loop.run("你好 看看有没有连上我的服务器")
+
+    assert result.status == STOP_FINISHED
+    assert result.route == MODE_SSH_STATUS
+    assert result.diagnostics["model_invoked"] is False
+    assert adapter.calls == []
+    assert [step.tool for step in result.steps] == ["ssh_status"]
+    assert "SSH 会话在线" in result.summary
+
+
+def test_connection_question_failure_is_structured_without_model_guess(
+        tmp_path):
+    adapter = RecordingAdapter("qwen-test", [])
+    sandbox = Sandbox(tmp_path / "ws")
+    registry = build_registry(
+        sandbox, permissions=Permissions({Scope.READ, Scope.NETWORK}))
+
+    def unavailable(server_id=""):
+        raise RuntimeError(
+            "no connected SSH server with Agent access is available")
+
+    registry.register(ToolSpec(
+        name="ssh_status",
+        description="test status",
+        scope=Scope.NETWORK,
+        handler=unavailable,
+    ))
+    loop = AgentLoop(
+        adapter, registry, task_router=TaskRouter(remote_ready=lambda: False))
+
+    result = loop.run("你好 看看有没有连上我的服务器")
+
+    assert result.status == "error"
+    assert result.route == MODE_SSH_STATUS
+    assert result.summary == ""
+    assert "no connected SSH server" in result.error
+    assert adapter.calls == []
     assert [step.tool for step in result.steps] == ["ssh_status"]
 
 
