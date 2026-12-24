@@ -102,6 +102,16 @@ def test_web_static_is_available_and_api_requires_token(web):
     assert body["error"] == "authentication required"
 
 
+def test_web_trace_renders_complete_ssh_status_summary(web):
+    status, _headers, script = request(web, "GET", "/app.js", token=None)
+    assert status == 200
+    text = script.decode("utf-8")
+    assert "function stepTraceDetail(step)" in text
+    assert "value.summary" in text
+    assert "stepTraceDetail(step)" in text
+    assert ".slice(0, 240)" not in text
+
+
 def test_chat_task_through_real_web_task_runner(web):
     status, _headers, body = request(
         web, "POST", "/api/tasks", {"goal": "你叫什么"})

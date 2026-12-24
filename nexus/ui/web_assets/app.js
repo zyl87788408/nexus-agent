@@ -213,6 +213,33 @@ function appendChatMessage(role, content, y) {
   return message;
 }
 
+const STEP_DETAIL_LIMIT = 8000;
+
+function stepTraceDetail(step) {
+  if (!step.ok) return String(step.error || "步骤失败");
+  let text = String(step.output || "").trim();
+  try {
+    const value = JSON.parse(text);
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      if (value.summary) {
+        text = String(value.summary).trim();
+      } else {
+        const stdout = String(value.stdout || "").trim();
+        const stderr = String(value.stderr || "").trim();
+        if (stdout || stderr) {
+          text = [stdout, stderr].filter(Boolean).join("\n");
+        }
+      }
+    }
+  } catch (_error) {
+    // Plain-text tool output is already suitable for display.
+  }
+  if (text.length > STEP_DETAIL_LIMIT) {
+    text = `${text.slice(0, STEP_DETAIL_LIMIT - 32).trimEnd()}\n…（执行轨迹已截断，完整内容保留在任务记录中）`;
+  }
+  return text || "no output";
+}
+
 function renderTaskInChat(task) {
   let bubble = document.getElementById(`chat-task-${task.id}`);
   if (!bubble) {
@@ -240,9 +267,7 @@ function renderTaskInChat(task) {
   if (steps.length) {
     const list = h("div", { class: "task-steps" });
     steps.forEach((step, index) => {
-      const detail = step.ok
-        ? String(step.output || "").slice(0, 240)
-        : step.error || "步骤失败";
+      const detail = stepTraceDetail(step);
       list.append(h("div", { class: "step-item" },
         h("span", { class: "step-index", text: `#${step.index || index + 1}` }),
         h("div", {},
@@ -250,7 +275,7 @@ function renderTaskInChat(task) {
             class: `step-tool ${step.ok ? "" : "error"}`,
             text: `${step.tool}${step.ok ? "" : " · 失败"}`,
           }),
-          h("div", { text: detail }),
+          h("div", { class: "step-detail", text: detail }),
         ),
       ));
     });

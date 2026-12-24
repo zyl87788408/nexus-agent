@@ -303,6 +303,7 @@ p { margin: 0 0 10px; }
 }
 .step-item .step-index { color: var(--faint); }
 .step-item .step-tool { color: #b9d7f5; font-weight: 600; }
+.step-item .step-detail { margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer { border-top: 1px solid var(--line); padding: 14px; background: rgba(10, 16, 23, .9); }
 .composer textarea { min-height: 82px; resize: none; background: #0a1017; }
 .composer-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 9px; }

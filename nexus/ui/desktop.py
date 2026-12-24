@@ -32,6 +32,7 @@ from nexus import __version__
 FONT_UI = "Microsoft YaHei UI" if os.name == "nt" else "DejaVu Sans"
 FONT_MONO = "Cascadia Mono" if os.name == "nt" else "DejaVu Sans Mono"
 AUTHOR_SIGNATURE = "zyl"
+TRACE_DETAIL_LIMIT = 8000
 
 THEMES = {
     "dark": {
@@ -126,6 +127,40 @@ def _mix_colour(first: str, second: str, amount: float) -> str:
         f"{round(left + (right - left) * amount):02x}"
         for left, right in zip(a, b)
     )
+
+
+def step_trace_detail(step: Step) -> str:
+    """Render a step result without collapsing its structured output.
+
+    SSH status results keep the useful host/resource information in a JSON
+    ``summary`` field.  Showing the serialized object and cutting it at a
+    fixed character count made every status check look like only its first
+    sentence.  Preserve the real line breaks and reuse the bounded backend
+    summary, while still imposing a display limit on arbitrary tools.
+    """
+    if not step.ok:
+        text = str(step.error or "no output").strip()
+    else:
+        text = str(step.output or "").strip()
+        try:
+            value = json.loads(text)
+        except (TypeError, json.JSONDecodeError):
+            value = None
+        if isinstance(value, dict):
+            summary = str(value.get("summary") or "").strip()
+            if summary:
+                text = summary
+            else:
+                stdout = str(value.get("stdout") or "").strip()
+                stderr = str(value.get("stderr") or "").strip()
+                if stdout or stderr:
+                    text = "\n".join(part for part in (stdout, stderr) if part)
+    if len(text) > TRACE_DETAIL_LIMIT:
+        text = (
+            text[:TRACE_DETAIL_LIMIT - 32].rstrip()
+            + "\n…（执行轨迹已截断，完整内容保留在任务记录中）"
+        )
+    return text or "no output"
 
 
 def _paint_signature_bar(canvas, first: str, second: str) -> None:
@@ -2208,12 +2243,9 @@ class NexusWindow:
                 "end", state + "  ", ("ok" if step.ok else "err",))
             self.steps_view.insert("end", step.tool, ("tool",))
             self.steps_view.insert("end", "\n       ", ("index",))
-            detail = step.error if not step.ok else step.output
-            detail = " ".join(str(detail or "").split())
-            if len(detail) > 220:
-                detail = detail[:217] + "..."
+            detail = step_trace_detail(step)
             self.steps_view.insert(
-                "end", detail or "no output", ("detail",))
+                "end", detail, ("detail",))
             self.steps_view.insert("end", "\n\n")
         self.steps_view.configure(state="disabled")
         self.steps_view.see("end")

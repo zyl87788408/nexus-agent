@@ -2,20 +2,20 @@ Unicode true
 !include "MUI2.nsh"
 
 Name "NEXUS Offline Agent"
-OutFile "NEXUS-Setup-2.0.5-win64.exe"
+OutFile "NEXUS-Setup-2.0.6-win64.exe"
 InstallDir "$LOCALAPPDATA\Programs\NEXUS"
 InstallDirRegKey HKCU "Software\NEXUS" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 Icon "nexus.ico"
 UninstallIcon "nexus.ico"
-BrandingText "NEXUS Agent Runtime 2.0.5"
+BrandingText "NEXUS Agent Runtime 2.0.6"
 XPStyle on
 
-VIProductVersion "2.0.5.0"
+VIProductVersion "2.0.6.0"
 VIAddVersionKey "ProductName" "NEXUS Agent Runtime"
-VIAddVersionKey "ProductVersion" "2.0.5"
-VIAddVersionKey "FileVersion" "2.0.5.0"
+VIAddVersionKey "ProductVersion" "2.0.6"
+VIAddVersionKey "FileVersion" "2.0.6.0"
 VIAddVersionKey "FileDescription" "NEXUS Windows installer"
 VIAddVersionKey "CompanyName" "NEXUS"
 VIAddVersionKey "LegalCopyright" "MIT"
@@ -41,7 +41,7 @@ Section "NEXUS" SEC_MAIN
     ; a permissions problem. The final line is written only after completion.
     CreateDirectory "$LOCALAPPDATA\NEXUS\logs"
     FileOpen $0 "$LOCALAPPDATA\NEXUS\logs\install.log" w
-    FileWrite $0 "NEXUS Agent Runtime installer 2.0.5$\r$\n"
+    FileWrite $0 "NEXUS Agent Runtime installer 2.0.6$\r$\n"
     FileWrite $0 "install_dir=$INSTDIR$\r$\n"
     FileWrite $0 "status=starting$\r$\n"
 
@@ -53,7 +53,7 @@ Section "NEXUS" SEC_MAIN
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     WriteRegStr HKCU "Software\NEXUS" "InstallDir" "$INSTDIR"
-    WriteRegStr HKCU "Software\NEXUS" "Version" "2.0.5"
+    WriteRegStr HKCU "Software\NEXUS" "Version" "2.0.6"
 
     CreateDirectory "$SMPROGRAMS\NEXUS"
     CreateShortcut "$SMPROGRAMS\NEXUS\NEXUS.lnk" \
@@ -70,7 +70,7 @@ Section "NEXUS" SEC_MAIN
         "DisplayName" "NEXUS Offline Agent"
     WriteRegStr HKCU \
         "Software\Microsoft\Windows\CurrentVersion\Uninstall\NEXUS" \
-        "DisplayVersion" "2.0.5"
+        "DisplayVersion" "2.0.6"
     WriteRegStr HKCU \
         "Software\Microsoft\Windows\CurrentVersion\Uninstall\NEXUS" \
         "Publisher" "NEXUS"

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.6 — Complete SSH status in the execution trace
+
+- Stop truncating structured tool output in the desktop and browser execution
+  traces. The previous 220/240-character one-line cut hid everything after the
+  opening sentence of an SSH status result.
+- Decode the tool's JSON response for display and show its real multiline
+  `summary`, including hostname, uptime/load, memory, disk and process sections.
+- Keep a bounded 8000-character display fallback for unusually large tool
+  output while retaining the complete record in the saved task.
+- Add desktop and browser UI regressions for the exact SSH status response.
+
 ## 2.0.5 — Reliable SSH connection checks
 
 - Route natural-language SSH connection questions, including Chinese wording

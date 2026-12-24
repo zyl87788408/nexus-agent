@@ -7,6 +7,8 @@ view-model and its failure path rather than pretended to be verified.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from nexus import __version__
@@ -104,6 +106,41 @@ def test_long_tool_output_is_truncated_in_display():
     vm.begin("t")
     vm.on_step(step(output="x" * 500))
     assert len(vm.step_lines()[0]) < 120
+
+
+def test_ssh_status_trace_preserves_the_real_multiline_summary():
+    summary = (
+        "已在 root@115.42.60.240 实际执行只读状态查询。\n"
+        "HOST\nsernnguuceaim38\n\n"
+        "UPTIME_LOAD\n 11:00:58 up 1 day, 20:01\n\n"
+        "MEMORY\n               total        used        free\n"
+        "Mem:            3.8Gi       1.1Gi       1.2Gi\n\n"
+        "DISK\n/dev/vda1  40G  12G  28G  30% /\n"
+    )
+    rendered = desktop.step_trace_detail(step(
+        tool="ssh_status",
+        output=json.dumps({
+            "server_id": "023601aa5f29",
+            "host": "115.42.60.240",
+            "summary": summary,
+        }),
+    ))
+
+    assert rendered == summary.strip()
+    assert "HOST\nsernnguuceaim38" in rendered
+    assert "MEMORY" in rendered and "DISK" in rendered
+    assert '{"server_id"' not in rendered
+
+
+def test_ssh_status_trace_keeps_structured_sections_beyond_old_limit():
+    summary = "HEADER\n" + ("detailed status line\n" * 40) + "FINAL_DISK"
+    rendered = desktop.step_trace_detail(step(
+        tool="ssh_status",
+        output=json.dumps({"summary": summary}),
+    ))
+
+    assert "FINAL_DISK" in rendered
+    assert len(rendered) > 500
 
 
 # --------------------------------------------------------- headless guard
